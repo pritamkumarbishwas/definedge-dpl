@@ -7,65 +7,111 @@
    Light palette on :root, dark palette on .dark. Tailwind utilities are wired
    to these variables through @theme inline below, so components never hard-code
    hex colours.
+
+   Token guide
+   -----------
+   Surfaces   background           app canvas behind everything
+              surface              cards, panels, inputs, popovers
+              border               structural outlines (cards, tables, outlines)
+              divider              subtle separators, track fills, quiet washes
+   Text       foreground           primary text
+              muted                secondary and supporting text
+              input-border         form-control outline; keep >= 3:1 vs surface
+   Brand      primary              actions, active nav, selected states
+              primary-foreground   text and icons on primary
+              primary-tint         soft brand wash for hovers and selections
+   Status     success              won, completed, target reached
+              warning              caution, approaching a limit
+              info                 neutral informational messaging
+              danger               errors, wickets, live urgency
+   Domain     extras               cricket extras chip (wide, no-ball, bye)
+   States     disabled             inert controls
+              skeleton             loading placeholders
 --------------------------------------------------------------------------- */
 
 :root {
-  --background: #f6f7f4;
+  /* Surfaces */
+  --background: #f5f7f6;
   --surface: #ffffff;
-  --border: #dde3dd;
-  --divider: #eef1ee;
-  --foreground: #14201b;
-  --muted-foreground: #55615b;
-  --input-border: #767676;
+  --border: #dfe5e1;
+  --divider: #eaefea;
 
-  --primary: #0f6b4b;
+  /* Text */
+  --foreground: #0f1c16;
+  --muted-foreground: #556059;
+  --input-border: #77827c;
+
+  /* Brand */
+  --primary: #0e7550;
   --primary-foreground: #ffffff;
-  --primary-tint: #e6f2ec;
+  --primary-tint: #e4f1ea;
 
-  --sidebar: #14201b;
-  --sidebar-foreground: #c9d3cd;
-  --sidebar-active: #0f6b4b;
+  /* Sidebar */
+  --sidebar: #0f1c16;
+  --sidebar-foreground: #c6d1cb;
+  --sidebar-active: #0e7550;
   --sidebar-active-foreground: #ffffff;
 
+  /* Status */
+  --success: #166534;
+  --success-foreground: #ffffff;
+  --warning: #92400e;
+  --warning-foreground: #ffffff;
+  --info: #1d4ed8;
+  --info-foreground: #ffffff;
   --danger: #b3261e;
   --danger-foreground: #ffffff;
 
+  /* Domain */
   --extras: #fff3d6;
   --extras-foreground: #6b4a00;
 
-  --disabled: #dde3dd;
-  --disabled-foreground: #3f4a44;
-
-  --skeleton: #e3e8e4;
+  /* States */
+  --disabled: #e2e7e3;
+  --disabled-foreground: #5b655f;
+  --skeleton: #e6ebe7;
 }
 
 .dark {
-  --background: #0e1512;
-  --surface: #16201b;
-  --border: #2a3731;
-  --divider: #1f2b25;
-  --foreground: #e8eeea;
-  --muted-foreground: #9aa8a0;
-  --input-border: #46554d;
+  /* Surfaces */
+  --background: #0d1411;
+  --surface: #16211c;
+  --border: #2b3831;
+  --divider: #1e2a24;
 
-  --primary: #3fb688;
-  --primary-foreground: #06150f;
-  --primary-tint: #12302a;
+  /* Text */
+  --foreground: #e9efeb;
+  --muted-foreground: #9daca3;
+  --input-border: #66786f;
 
+  /* Brand */
+  --primary: #46c08d;
+  --primary-foreground: #05170e;
+  --primary-tint: #143128;
+
+  /* Sidebar */
   --sidebar: #0a100d;
-  --sidebar-foreground: #c9d3cd;
-  --sidebar-active: #3fb688;
-  --sidebar-active-foreground: #06150f;
+  --sidebar-foreground: #c6d1cb;
+  --sidebar-active: #46c08d;
+  --sidebar-active-foreground: #05170e;
 
-  --danger: #f2766b;
-  --danger-foreground: #1a0d0c;
+  /* Status */
+  --success: #4ade80;
+  --success-foreground: #05170e;
+  --warning: #fbbf24;
+  --warning-foreground: #1a1205;
+  --info: #60a5fa;
+  --info-foreground: #06121f;
+  --danger: #f87171;
+  --danger-foreground: #1c0b09;
 
+  /* Domain */
   --extras: #3a2e0f;
   --extras-foreground: #f3d58a;
 
+  /* States */
   --disabled: #232e28;
-  --disabled-foreground: #7a8a82;
-
+  --disabled-foreground: #8b9b93;
   --skeleton: #223029;
 }
 
@@ -89,6 +135,12 @@
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-active: var(--sidebar-active);
   --color-sidebar-active-foreground: var(--sidebar-active-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
   --color-danger: var(--danger);
   --color-danger-foreground: var(--danger-foreground);
   --color-extras: var(--extras);

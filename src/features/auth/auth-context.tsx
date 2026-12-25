@@ -11,6 +11,7 @@ import {
 import {
   getServices,
   type AuthSession,
+  type CreateAccountInput,
   type ServiceBundle,
   type SignInInput,
 } from '@/services'
@@ -21,6 +22,7 @@ export interface AuthContextValue {
   status: AuthStatus
   session: AuthSession | null
   signIn: (input: SignInInput) => Promise<void>
+  createAccount: (input: CreateAccountInput) => Promise<void>
   signOut: () => Promise<void>
 }
 
@@ -65,6 +67,15 @@ export function AuthProvider({
     [services],
   )
 
+  const createAccount = useCallback(
+    async (input: CreateAccountInput) => {
+      const next = await services.auth.createAccount(input)
+      setSession(next)
+      setStatus('authenticated')
+    },
+    [services],
+  )
+
   const signOut = useCallback(async () => {
     await services.auth.signOut()
     setSession(null)
@@ -72,8 +83,8 @@ export function AuthProvider({
   }, [services])
 
   const value = useMemo(
-    () => ({ status, session, signIn, signOut }),
-    [status, session, signIn, signOut],
+    () => ({ status, session, signIn, createAccount, signOut }),
+    [status, session, signIn, createAccount, signOut],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

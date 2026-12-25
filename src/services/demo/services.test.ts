@@ -188,4 +188,81 @@ describe('auth service', () => {
     const current = await call(() => services.auth.getSession())
     expect(current).toBeNull()
   })
+
+  it('creates an account and signs the new user in as a viewer', async () => {
+    const session = await call(() =>
+      services.auth.createAccount({
+        fullName: 'Test Player',
+        email: 'test.player@example.com',
+        password: 'password123',
+      }),
+    )
+    expect(session.user.name).toBe('Test Player')
+    expect(session.role).toBe('viewer')
+
+    const current = await call(() => services.auth.getSession())
+    expect(current?.user.email).toBe('test.player@example.com')
+  })
+
+  it('rejects a duplicate email on create account', async () => {
+    await call(() =>
+      services.auth.createAccount({
+        fullName: 'First User',
+        email: 'dupe@example.com',
+        password: 'password123',
+      }),
+    )
+    await expect(
+      call(() =>
+        services.auth.createAccount({
+          fullName: 'Second User',
+          email: 'dupe@example.com',
+          password: 'password123',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('rejects a short password on create account', async () => {
+    await expect(
+      call(() =>
+        services.auth.createAccount({
+          fullName: 'Short Pass',
+          email: 'short@example.com',
+          password: 'abc',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('simulates an OTP request and validates the identifier', async () => {
+    await expect(
+      call(() => services.auth.requestOtp('')),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() => services.auth.requestOtp('user@example.com')),
+    ).resolves.toBeUndefined()
+  })
+
+  it('simulates the password reset flow', async () => {
+    await expect(
+      call(() => services.auth.requestPasswordReset('user@example.com')),
+    ).resolves.toBeUndefined()
+    await expect(
+      call(() =>
+        services.auth.resetPassword({
+          identifier: 'user@example.com',
+          password: 'short',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() =>
+        services.auth.resetPassword({
+          identifier: 'user@example.com',
+          password: 'longenough10',
+        }),
+      ),
+    ).resolves.toBeUndefined()
+  })
 })

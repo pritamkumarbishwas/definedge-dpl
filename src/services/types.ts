@@ -45,6 +45,18 @@ export interface SignInInput {
   password: string
 }
 
+export interface CreateAccountInput {
+  fullName: string
+  email: string
+  password: string
+  inviteCode?: string
+}
+
+export interface ResetPasswordInput {
+  identifier: string
+  password: string
+}
+
 export interface AuthSession {
   user: User
   role: OrgRole
@@ -52,6 +64,13 @@ export interface AuthSession {
 
 export interface AuthApi {
   signIn(input: SignInInput): Promise<AuthSession>
+  createAccount(input: CreateAccountInput): Promise<AuthSession>
+  /** Simulates sending a one-time code; the demo never sends a real code. */
+  requestOtp(identifier: string): Promise<void>
+  /** Simulates sending a password-reset link; the demo never sends email. */
+  requestPasswordReset(identifier: string): Promise<void>
+  /** Simulates saving a new password after a reset; the demo does not persist it. */
+  resetPassword(input: ResetPasswordInput): Promise<void>
   signOut(): Promise<void>
   getSession(): Promise<AuthSession | null>
 }

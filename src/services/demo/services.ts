@@ -4,8 +4,10 @@ import type {
   Id,
   Match,
   MatchStatus,
+  OrgMember,
   Player,
   Team,
+  User,
 } from '@/types/domain'
 
 import { devControls } from '../dev-controls'
@@ -154,6 +156,82 @@ function createAuth(): AuthApi {
         const session: AuthSession = { user, role }
         writeJson(SESSION_KEY, session)
         return session
+      })
+    },
+    async createAccount(input) {
+      return simulate(() => {
+        const fullName = input.fullName.trim()
+        const email = input.email.trim().toLowerCase()
+        if (!fullName) {
+          throw new ServiceError('Full name is required.', 'validation')
+        }
+        if (!email) {
+          throw new ServiceError('Email is required.', 'validation')
+        }
+        if (input.password.length < 8) {
+          throw new ServiceError(
+            'Password must be at least 8 characters.',
+            'validation',
+          )
+        }
+        const data = store.get()
+        if (data.users.some((user) => user.email.toLowerCase() === email)) {
+          throw new ServiceError(
+            'An account with this email already exists. Try signing in.',
+            'validation',
+          )
+        }
+        const now = new Date().toISOString()
+        const user: User = {
+          id: `user-${Date.now()}`,
+          orgId: data.organization.id,
+          name: fullName,
+          email: input.email.trim(),
+          createdAt: now,
+        }
+        const member: OrgMember = {
+          id: `member-${Date.now()}`,
+          orgId: data.organization.id,
+          userId: user.id,
+          role: 'viewer',
+          createdAt: now,
+        }
+        data.users.push(user)
+        data.orgMembers.push(member)
+        const session: AuthSession = { user, role: member.role }
+        writeJson(SESSION_KEY, session)
+        store.save()
+        return session
+      })
+    },
+    async requestOtp(identifier) {
+      return simulate(() => {
+        if (!identifier.trim()) {
+          throw new ServiceError('Enter your email or phone.', 'validation')
+        }
+        // Demo: a one-time code is never actually sent.
+      })
+    },
+    async requestPasswordReset(identifier) {
+      return simulate(() => {
+        if (!identifier.trim()) {
+          throw new ServiceError('Enter your email or phone.', 'validation')
+        }
+        // Demo: a reset link is never actually emailed.
+      })
+    },
+    async resetPassword(input) {
+      return simulate(() => {
+        if (!input.identifier.trim()) {
+          throw new ServiceError('Enter your email or phone.', 'validation')
+        }
+        if (input.password.length < 10) {
+          throw new ServiceError(
+            'Password must be at least 10 characters.',
+            'validation',
+          )
+        }
+        // Demo: the new password is not persisted.
       })
     },
     async signOut() {

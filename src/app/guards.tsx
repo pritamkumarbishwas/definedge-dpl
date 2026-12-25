@@ -5,7 +5,7 @@ import { useAuth } from '@/features/auth/auth-context'
 
 /**
  * Blocks rendering of its children until the persisted session has resolved.
- * Unauthenticated visitors are sent to the sign-in page.
+ * Unauthenticated visitors are sent to the login page.
  */
 export function RequireAuth({ children }: { children: ReactNode }) {
   const { status } = useAuth()
@@ -21,7 +21,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   }
 
   if (status === 'unauthenticated') {
-    return <Navigate to="/sign-in" replace />
+    return <Navigate to="/login" replace />
   }
 
   return <>{children}</>

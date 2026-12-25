@@ -29,7 +29,7 @@ export function AuthShell() {
         </div>
         <div>
           <h1 className="text-title font-semibold text-white">
-            Run your club, live.
+            Manage your club. Score every ball.
           </h1>
           <p className="mt-3 max-w-md text-body text-sidebar-foreground">
             Teams, fixtures, ball-by-ball scoring and standings — all in one

@@ -36,9 +36,9 @@ let nextToastId = 1
 
 const variantClasses: Record<ToastVariant, string> = {
   default: 'border-border',
-  success: 'border-primary/40',
+  success: 'border-success/40',
   danger: 'border-danger/40',
-  warning: 'border-extras',
+  warning: 'border-warning/40',
 }
 
 export function ToastProvider({ children }: { children: ReactNode }) {

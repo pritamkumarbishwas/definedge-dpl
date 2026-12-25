@@ -3,8 +3,9 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { AdminShell } from '@/components/layout/admin-shell'
 import { AuthShell } from '@/components/layout/auth-shell'
 import { ComingSoon } from '@/components/common/coming-soon'
+import { ForgotPasswordPage } from '@/features/auth/forgot-password-page'
+import { LoginPage } from '@/features/auth/login-page'
 import { NoAccessPage } from '@/features/auth/no-access-page'
-import { SignInPage } from '@/features/auth/sign-in-page'
 import { DashboardPage } from '@/features/dashboard/dashboard-page'
 
 import { RequireAuth } from './guards'
@@ -15,7 +16,9 @@ export function AppRouter() {
       <Routes>
         {/* Public auth area */}
         <Route element={<AuthShell />}>
-          <Route path="/sign-in" element={<SignInPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/sign-in" element={<Navigate to="/login" replace />} />
         </Route>
 
         <Route path="/no-access" element={<NoAccessPage />} />
