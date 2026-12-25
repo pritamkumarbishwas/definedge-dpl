@@ -112,6 +112,7 @@ export function ScoringPanel({
   if (!canScore || innings.state.isComplete) return null
 
   const busy = recordBall.isPending || undo.isPending
+  const isWide = extraType === 'wide'
   const { state } = innings
 
   return (
@@ -151,7 +152,7 @@ export function ScoringPanel({
                 className="w-12"
                 variant={runs === option ? 'primary' : 'outline'}
                 aria-pressed={runs === option}
-                disabled={busy}
+                disabled={busy || isWide}
                 onClick={() => setRuns(option)}
               >
                 {option}
@@ -193,6 +194,7 @@ export function ScoringPanel({
                 onClick={() => {
                   setExtraType(option.value)
                   setExtraRuns(1)
+                  if (option.value === 'wide') setRuns(0)
                 }}
               >
                 {option.label}

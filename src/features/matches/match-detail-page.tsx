@@ -208,6 +208,17 @@ export function MatchDetailPage() {
                   </Card>
                 ))}
               </div>
+              {detail.result ? (
+                <p
+                  className={
+                    detail.result.isTie
+                      ? 'text-body font-semibold text-muted'
+                      : 'text-body font-semibold text-foreground'
+                  }
+                >
+                  {detail.result.description}
+                </p>
+              ) : null}
             </section>
           ) : (
             <EmptyState

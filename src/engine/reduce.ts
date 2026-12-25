@@ -210,20 +210,23 @@ export function reduce(
 
     if (event.isWicket) {
       wickets += 1
-      bowler.wickets += 1
-      striker.out = true
-      striker.dismissal = {
+      const isRunOut = event.wicketKind === 'run-out'
+      if (!isRunOut) bowler.wickets += 1
+      const dismissedId = event.dismissedPlayerId ?? event.strikerId
+      const dismissed = getBatsman(dismissedId)
+      dismissed.out = true
+      dismissed.dismissal = {
         kind: event.wicketKind ?? 'bowled',
-        bowlerId: event.bowlerId,
+        bowlerId: isRunOut ? undefined : event.bowlerId,
         over: formatOvers(balls),
       }
       fow.push({
         wicketNumber: wickets,
         teamRuns: runs,
         over: formatOvers(balls),
-        dismissedPlayerId: event.dismissedPlayerId ?? event.strikerId,
-        dismissedRuns: striker.runs,
-        dismissedBalls: striker.balls,
+        dismissedPlayerId: dismissedId,
+        dismissedRuns: dismissed.runs,
+        dismissedBalls: dismissed.balls,
       })
     }
 

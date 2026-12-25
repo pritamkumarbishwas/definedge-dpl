@@ -2,6 +2,7 @@ import { reduce, type InningsState } from '@/engine'
 import type {
   BallEvent,
   Id,
+  Innings,
   Match,
   MatchStatus,
   OrgMember,
@@ -18,6 +19,7 @@ import {
   type AuthSession,
   type MatchesApi,
   type MatchDetail,
+  type MatchResult,
   type MatchSummary,
   type PlayersApi,
   type ScoringApi,
@@ -45,6 +47,10 @@ function requireTeam(teamId: Id): Team {
   const team = store.get().teams.find((t) => t.id === teamId)
   if (!team) throw new ServiceError(`Team not found: ${teamId}`, 'not-found')
   return team
+}
+
+function teamName(teamId: Id): string {
+  return requireTeam(teamId).name
 }
 
 function inningsEvents(inningsId: Id): BallEvent[] {
@@ -119,7 +125,7 @@ function syncMatchStatus(matchId: Id): void {
   const innings = data.innings.filter((i) => i.matchId === matchId)
   if (innings.length === 0) return
   const allComplete = innings.every((i) => reduceInnings(i.id).isComplete)
-  if (allComplete && match.status === 'live') {
+  if (allComplete && innings.length >= 2 && match.status === 'live') {
     match.status = 'completed'
   } else if (!allComplete && match.status === 'completed') {
     match.status = 'live'
@@ -269,6 +275,42 @@ function createAuth(): AuthApi {
 // Matches
 // ---------------------------------------------------------------------------
 
+const ALL_OUT_WICKETS = 10
+
+function computeMatchResult(
+  match: Match,
+  entries: { innings: Innings; state: InningsState }[],
+  nameOf: (teamId: Id) => string,
+): MatchResult | undefined {
+  if (match.status !== 'completed' || entries.length < 2) return undefined
+  const ordered = [...entries].sort(
+    (a, b) => a.innings.battingOrder - b.innings.battingOrder,
+  )
+  const [first, second] = ordered
+  if (!first || !second) return undefined
+  if (!first.state.isComplete || !second.state.isComplete) return undefined
+
+  if (second.state.runs > first.state.runs) {
+    const wicketsInHand = Math.max(0, ALL_OUT_WICKETS - second.state.wickets)
+    const unit = wicketsInHand === 1 ? 'wicket' : 'wickets'
+    return {
+      winnerTeamId: second.innings.teamId,
+      isTie: false,
+      description: `${nameOf(second.innings.teamId)} won by ${wicketsInHand} ${unit}`,
+    }
+  }
+  if (first.state.runs > second.state.runs) {
+    const margin = first.state.runs - second.state.runs
+    const unit = margin === 1 ? 'run' : 'runs'
+    return {
+      winnerTeamId: first.innings.teamId,
+      isTie: false,
+      description: `${nameOf(first.innings.teamId)} won by ${margin} ${unit}`,
+    }
+  }
+  return { winnerTeamId: null, isTie: true, description: 'Match tied' }
+}
+
 function toSummary(match: Match): MatchSummary {
   const summary: MatchSummary = {
     match,
@@ -276,21 +318,20 @@ function toSummary(match: Match): MatchSummary {
     teamB: requireTeam(match.teamBId),
   }
   if (match.status === 'live' || match.status === 'completed') {
-    summary.scores = store
+    const entries = store
       .get()
       .innings.filter((innings) => innings.matchId === match.id)
       .sort((a, b) => a.battingOrder - b.battingOrder)
-      .map((innings) => {
-        const state = reduceInnings(innings.id)
-        return {
-          inningsId: innings.id,
-          teamId: innings.teamId,
-          runs: state.runs,
-          wickets: state.wickets,
-          overs: state.overs,
-          isComplete: state.isComplete,
-        }
-      })
+      .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
+    summary.scores = entries.map(({ innings, state }) => ({
+      inningsId: innings.id,
+      teamId: innings.teamId,
+      runs: state.runs,
+      wickets: state.wickets,
+      overs: state.overs,
+      isComplete: state.isComplete,
+    }))
+    summary.result = computeMatchResult(match, entries, teamName)
   }
   return summary
 }
@@ -309,6 +350,27 @@ function toDetail(match: Match): MatchDetail {
 
   const playerIds = new Set(xis.map((mp) => mp.playerId))
 
+  const innings = data.innings
+    .filter((innings) => innings.matchId === match.id)
+    .sort((a, b) => a.battingOrder - b.battingOrder)
+    .map((innings) => {
+      const activeEvents = inningsEvents(innings.id).filter(
+        (event) => !event.isVoided,
+      )
+      const current = computeCurrentBatters(
+        activeEvents,
+        startingXI(match.id, innings.teamId),
+      )
+      return {
+        innings,
+        team: requireTeam(innings.teamId),
+        state: reduceInnings(innings.id),
+        currentStrikerId: current?.strikerId,
+        currentNonStrikerId: current?.nonStrikerId,
+        currentBowlerId: activeEvents[activeEvents.length - 1]?.bowlerId,
+      }
+    })
+
   return {
     match,
     teamA: requireTeam(match.teamAId),
@@ -317,26 +379,8 @@ function toDetail(match: Match): MatchDetail {
       ? data.tournaments.find((t) => t.id === match.tournamentId)
       : undefined,
     xis,
-    innings: data.innings
-      .filter((innings) => innings.matchId === match.id)
-      .sort((a, b) => a.battingOrder - b.battingOrder)
-      .map((innings) => {
-        const activeEvents = inningsEvents(innings.id).filter(
-          (event) => !event.isVoided,
-        )
-        const current = computeCurrentBatters(
-          activeEvents,
-          startingXI(match.id, innings.teamId),
-        )
-        return {
-          innings,
-          team: requireTeam(innings.teamId),
-          state: reduceInnings(innings.id),
-          currentStrikerId: current?.strikerId,
-          currentNonStrikerId: current?.nonStrikerId,
-          currentBowlerId: activeEvents[activeEvents.length - 1]?.bowlerId,
-        }
-      }),
+    innings,
+    result: computeMatchResult(match, innings, teamName),
     events: data.matchEvents
       .filter((event) => event.matchId === match.id)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
@@ -448,6 +492,13 @@ function createScoring(): ScoringApi {
         const match = data.matches.find((m) => m.id === innings.matchId)
         if (!match)
           throw new ServiceError('Match not found for innings', 'not-found')
+
+        if (input.extraType === 'wide' && input.runsOffBat !== 0) {
+          throw new ServiceError(
+            'A wide cannot score off the bat — runs on a wide are extras.',
+            'validation',
+          )
+        }
 
         const state = reduceInnings(input.inningsId)
         if (state.isComplete) {

@@ -90,12 +90,23 @@ export interface InningsScore {
   isComplete: boolean
 }
 
+/** Outcome of a completed match, derived from the two innings totals. */
+export interface MatchResult {
+  /** Null when the match is tied. */
+  winnerTeamId: Id | null
+  isTie: boolean
+  /** Human-readable outcome, e.g. "Titans CC won by 15 runs". */
+  description: string
+}
+
 export interface MatchSummary {
   match: Match
   teamA: Team
   teamB: Team
   /** Present for live and completed matches. */
   scores?: InningsScore[]
+  /** Present for completed matches with two finished innings. */
+  result?: MatchResult
 }
 
 /** An innings paired with its fully reduced, display-ready state. */
@@ -118,6 +129,8 @@ export interface MatchDetail {
   /** Starting XIs for both teams, in batting-order sequence. */
   xis: MatchPlayer[]
   innings: InningsWithState[]
+  /** Present for completed matches with two finished innings. */
+  result?: MatchResult
   events: MatchEvent[]
   /** Every player referenced by the XIs, for name/role lookups. */
   players: Player[]

@@ -74,3 +74,28 @@ describe('M1 scoreline reproduction', () => {
     expect(offBat + state.extras.total).toBe(state.runs)
   })
 })
+
+describe('Winter Cup standings', () => {
+  it('counts every played match as a win, loss, tie or no result', () => {
+    for (const points of seed.tournamentPoints) {
+      expect(points.won + points.lost + points.tied + points.noResult).toBe(
+        points.played,
+      )
+    }
+  })
+
+  it('reflects the completed Titans vs Lions fixture', () => {
+    const titans = seed.tournamentPoints.find(
+      (points) => points.teamId === 'team-titans',
+    )
+    const lions = seed.tournamentPoints.find(
+      (points) => points.teamId === 'team-lions',
+    )
+    const falcons = seed.tournamentPoints.find(
+      (points) => points.teamId === 'team-falcons',
+    )
+    expect(titans).toMatchObject({ played: 1, won: 1, lost: 0, points: 2 })
+    expect(lions).toMatchObject({ played: 1, won: 0, lost: 1, points: 0 })
+    expect(falcons).toMatchObject({ played: 0, points: 0 })
+  })
+})

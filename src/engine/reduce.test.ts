@@ -173,3 +173,94 @@ describe('reduce', () => {
     expect(state.requiredRunRate).toBeCloseTo((86 * 6) / 114, 5)
   })
 })
+
+describe('reduce run-out handling', () => {
+  it('counts a run-out as a team wicket without crediting the bowler', () => {
+    const state = reduce(
+      [
+        ball({
+          strikerId: 'p1',
+          nonStrikerId: 'p2',
+          bowlerId: 'b1',
+          over: 1,
+          ballInOver: 1,
+          isWicket: true,
+          wicketKind: 'run-out',
+          dismissedPlayerId: 'p1',
+        }),
+        ball({
+          strikerId: 'p2',
+          nonStrikerId: 'p3',
+          bowlerId: 'b1',
+          over: 1,
+          ballInOver: 2,
+          runsOffBat: 1,
+          totalRuns: 1,
+        }),
+      ],
+      { oversLimit: 2 },
+    )
+
+    expect(state.wickets).toBe(1)
+    expect(state.batting.find((b) => b.playerId === 'p1')?.out).toBe(true)
+    const bowler = state.bowling.find((b) => b.playerId === 'b1')
+    expect(bowler?.wickets).toBe(0)
+    expect(state.fow[0]).toMatchObject({
+      wicketNumber: 1,
+      dismissedPlayerId: 'p1',
+    })
+  })
+
+  it('marks the dismissed non-striker out on a run-out', () => {
+    const state = reduce(
+      [
+        ball({
+          strikerId: 'p1',
+          nonStrikerId: 'p2',
+          bowlerId: 'b1',
+          over: 1,
+          ballInOver: 1,
+        }),
+        ball({
+          strikerId: 'p1',
+          nonStrikerId: 'p2',
+          bowlerId: 'b1',
+          over: 1,
+          ballInOver: 2,
+          isWicket: true,
+          wicketKind: 'run-out',
+          dismissedPlayerId: 'p2',
+        }),
+      ],
+      { oversLimit: 2 },
+    )
+
+    expect(state.batting.find((b) => b.playerId === 'p1')?.out).toBe(false)
+    const dismissed = state.batting.find((b) => b.playerId === 'p2')
+    expect(dismissed?.out).toBe(true)
+    expect(dismissed?.dismissal).toMatchObject({ kind: 'run-out' })
+    expect(dismissed?.dismissal?.bowlerId).toBeUndefined()
+    expect(state.fow[0]).toMatchObject({ dismissedPlayerId: 'p2' })
+  })
+
+  it('still credits the bowler for a bowled dismissal', () => {
+    const state = reduce(
+      [
+        ball({
+          strikerId: 'p1',
+          nonStrikerId: 'p2',
+          bowlerId: 'b1',
+          over: 1,
+          ballInOver: 1,
+          isWicket: true,
+          wicketKind: 'bowled',
+          dismissedPlayerId: 'p1',
+        }),
+      ],
+      { oversLimit: 2 },
+    )
+
+    const bowler = state.bowling.find((b) => b.playerId === 'b1')
+    expect(bowler?.wickets).toBe(1)
+  })
+})

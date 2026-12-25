@@ -38,7 +38,7 @@ export function MatchCard({
   summary: MatchSummary
   className?: string
 }) {
-  const { match, teamA, teamB, scores } = summary
+  const { match, teamA, teamB, scores, result } = summary
   const { status } = match
   const hasScores =
     (status === 'live' || status === 'completed') &&
@@ -76,6 +76,18 @@ export function MatchCard({
               )
             })}
           </div>
+        ) : null}
+
+        {result ? (
+          <p
+            className={
+              result.isTie
+                ? 'text-caption font-semibold text-muted'
+                : 'text-caption font-semibold text-foreground'
+            }
+          >
+            {result.description}
+          </p>
         ) : null}
 
         {status === 'upcoming' ? (

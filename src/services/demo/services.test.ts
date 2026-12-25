@@ -69,6 +69,25 @@ describe('matches service', () => {
       call(() => services.matches.get('does-not-exist')),
     ).rejects.toBeInstanceOf(ServiceError)
   })
+
+  it('derives the result for a completed match', async () => {
+    const detail = await call(() => services.matches.get('match-c3'))
+    expect(detail.result?.winnerTeamId).toBe('team-titans')
+    expect(detail.result?.isTie).toBe(false)
+    expect(detail.result?.description).toBe('Titans CC won by 15 runs')
+  })
+
+  it('marks a level-scores match as tied', async () => {
+    const detail = await call(() => services.matches.get('match-c1'))
+    expect(detail.result?.isTie).toBe(true)
+    expect(detail.result?.winnerTeamId).toBeNull()
+    expect(detail.result?.description).toBe('Match tied')
+  })
+
+  it('leaves the result unset while the match is live', async () => {
+    const detail = await call(() => services.matches.get('match-m1'))
+    expect(detail.result).toBeUndefined()
+  })
 })
 
 describe('teams, players and tournaments', () => {
@@ -158,6 +177,18 @@ describe('scoring service', () => {
         services.scoring.recordBall({
           inningsId: 'match-m1-innings-1',
           runsOffBat: 1,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('rejects runs off the bat on a wide', async () => {
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-m1-innings-2',
+          runsOffBat: 4,
+          extraType: 'wide',
         }),
       ),
     ).rejects.toBeInstanceOf(ServiceError)
