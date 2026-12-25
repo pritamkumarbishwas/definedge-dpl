@@ -136,6 +136,19 @@ export interface TeamDetail extends Team {
   players: Player[]
 }
 
+/** A player's registration with one squad. */
+export interface PlayerSquad {
+  team: Team
+  isCaptain: boolean
+  isKeeper: boolean
+  squadNumber?: number
+}
+
+export interface PlayerDetail extends Player {
+  /** Squads this player is registered with, sorted by team name. */
+  squads: PlayerSquad[]
+}
+
 export interface TeamsApi {
   list(): Promise<Team[]>
   get(teamId: Id): Promise<TeamDetail>
@@ -143,7 +156,7 @@ export interface TeamsApi {
 
 export interface PlayersApi {
   list(): Promise<Player[]>
-  get(playerId: Id): Promise<Player>
+  get(playerId: Id): Promise<PlayerDetail>
   listByTeam(teamId: Id): Promise<Player[]>
 }
 

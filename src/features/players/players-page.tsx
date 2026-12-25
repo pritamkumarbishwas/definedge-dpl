@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
+import { Link } from 'react-router'
 import { useMemo, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
@@ -169,18 +170,23 @@ export function PlayersPage() {
         <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filtered.map((player) => (
             <li key={player.id}>
-              <Card className="flex h-full items-center gap-3 p-4">
-                <PlayerAvatar name={player.name} />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-body font-medium text-foreground">
-                    {player.name}
-                  </p>
-                  <p className="mt-0.5 truncate text-caption text-muted">
-                    {styleSummary(player) || 'No style on file'}
-                  </p>
-                </div>
-                <Badge variant="neutral">{ROLE_LABEL[player.role]}</Badge>
-              </Card>
+              <Link
+                to={`/app/players/${player.id}`}
+                className="group block h-full rounded-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <Card className="flex h-full items-center gap-3 p-4 transition-colors group-hover:border-primary">
+                  <PlayerAvatar name={player.name} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-body font-medium text-foreground">
+                      {player.name}
+                    </p>
+                    <p className="mt-0.5 truncate text-caption text-muted">
+                      {styleSummary(player) || 'No style on file'}
+                    </p>
+                  </div>
+                  <Badge variant="neutral">{ROLE_LABEL[player.role]}</Badge>
+                </Card>
+              </Link>
             </li>
           ))}
         </ul>

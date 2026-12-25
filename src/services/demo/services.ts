@@ -377,11 +377,21 @@ function createPlayers(): PlayersApi {
     },
     async get(playerId) {
       return simulate(() => {
-        const player = store.get().players.find((p) => p.id === playerId)
+        const data = store.get()
+        const player = data.players.find((p) => p.id === playerId)
         if (!player) {
           throw new ServiceError(`Player not found: ${playerId}`, 'not-found')
         }
-        return player
+        const squads = data.teamPlayers
+          .filter((tp) => tp.playerId === playerId)
+          .map((tp) => ({
+            team: requireTeam(tp.teamId),
+            isCaptain: tp.isCaptain,
+            isKeeper: tp.isKeeper,
+            squadNumber: tp.squadNumber,
+          }))
+          .sort((a, b) => a.team.name.localeCompare(b.team.name))
+        return { ...player, squads }
       })
     },
     async listByTeam(teamId) {

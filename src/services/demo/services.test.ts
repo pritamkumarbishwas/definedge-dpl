@@ -86,6 +86,26 @@ describe('teams, players and tournaments', () => {
     expect(team.players).toHaveLength(12)
   })
 
+  it('returns a player detail with its squads', async () => {
+    const players = await call(() => services.players.list())
+    const detail = await call(() => services.players.get(players[0].id))
+    expect(detail.name).toBe(players[0].name)
+    expect(detail.squads.length).toBeGreaterThan(0)
+    for (let i = 1; i < detail.squads.length; i += 1) {
+      expect(
+        detail.squads[i - 1].team.name.localeCompare(
+          detail.squads[i].team.name,
+        ),
+      ).toBeLessThanOrEqual(0)
+    }
+  })
+
+  it('throws a not-found ServiceError for an unknown player', async () => {
+    await expect(
+      call(() => services.players.get('does-not-exist')),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
   it('orders tournament standings by points', async () => {
     const detail = await call(() =>
       services.tournaments.get('tournament-winter-cup'),

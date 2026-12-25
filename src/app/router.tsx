@@ -9,6 +9,7 @@ import { NoAccessPage } from '@/features/auth/no-access-page'
 import { DashboardPage } from '@/features/dashboard/dashboard-page'
 import { MatchDetailPage } from '@/features/matches/match-detail-page'
 import { MatchesPage } from '@/features/matches/matches-page'
+import { PlayerDetailPage } from '@/features/players/player-detail-page'
 import { PlayersPage } from '@/features/players/players-page'
 import { HomePage } from '@/features/public/home-page'
 import { SettingsPage } from '@/features/settings/settings-page'
@@ -52,6 +53,7 @@ export function AppRouter() {
           <Route path="teams" element={<TeamsPage />} />
           <Route path="teams/:teamId" element={<TeamDetailPage />} />
           <Route path="players" element={<PlayersPage />} />
+          <Route path="players/:playerId" element={<PlayerDetailPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="tournaments" element={<TournamentsPage />} />
           <Route
