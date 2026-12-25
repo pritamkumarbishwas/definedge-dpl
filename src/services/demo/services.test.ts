@@ -225,6 +225,36 @@ describe('scoring service', () => {
     expect(chase.state.overs).toBe('17.1')
     expect(chase.currentBowlerId).not.toBe(previousBowler)
   })
+
+  it('completes the match when the chase is won and reverts on undo', async () => {
+    // The chase needs 27 off 22: four sixes and a three win it with five balls.
+    for (const runs of [6, 6, 6, 6, 3]) {
+      await call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-m1-innings-2',
+          runsOffBat: runs,
+        }),
+      )
+    }
+
+    const won = await call(() => services.matches.get('match-m1'))
+    expect(won.innings[1].state.isComplete).toBe(true)
+    expect(won.match.status).toBe('completed')
+
+    // The status flip must be persisted too, or a fresh page load resurrects
+    // the stale "live" badge (regression: save ran before the sync).
+    const persisted = JSON.parse(
+      window.localStorage.getItem('crickethub.demo.data.v1') ?? '{}',
+    ) as { matches: { id: string; status: string }[] }
+    expect(persisted.matches.find((m) => m.id === 'match-m1')?.status).toBe(
+      'completed',
+    )
+
+    await call(() => services.scoring.undoLastBall('match-m1-innings-2'))
+    const reverted = await call(() => services.matches.get('match-m1'))
+    expect(reverted.innings[1].state.isComplete).toBe(false)
+    expect(reverted.match.status).toBe('live')
+  })
 })
 
 describe('auth service', () => {

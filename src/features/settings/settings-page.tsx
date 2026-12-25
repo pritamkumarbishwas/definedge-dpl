@@ -63,6 +63,14 @@ export function SettingsPage() {
       })
       await signOut()
     },
+    onError: (error) => {
+      toast({
+        title: 'Could not reset demo data',
+        description:
+          error instanceof Error ? error.message : 'Please try again.',
+        variant: 'danger',
+      })
+    },
   })
 
   const user = session?.user

@@ -107,6 +107,25 @@ function reduceInnings(inningsId: Id): InningsState {
   })
 }
 
+/**
+ * Keeps match status in step with the innings data: a live match whose every
+ * innings is complete becomes 'completed', and an undo that reopens an innings
+ * flips it back to 'live'. Matches in other seeded states are left alone.
+ */
+function syncMatchStatus(matchId: Id): void {
+  const data = store.get()
+  const match = data.matches.find((m) => m.id === matchId)
+  if (!match) return
+  const innings = data.innings.filter((i) => i.matchId === matchId)
+  if (innings.length === 0) return
+  const allComplete = innings.every((i) => reduceInnings(i.id).isComplete)
+  if (allComplete && match.status === 'live') {
+    match.status = 'completed'
+  } else if (!allComplete && match.status === 'completed') {
+    match.status = 'live'
+  }
+}
+
 function statusRank(status: MatchStatus): number {
   switch (status) {
     case 'live':
@@ -490,6 +509,7 @@ function createScoring(): ScoringApi {
         }
 
         data.ballEvents.push(event)
+        syncMatchStatus(match.id)
         store.save()
         return reduceInnings(input.inningsId)
       })
@@ -504,6 +524,8 @@ function createScoring(): ScoringApi {
           throw new ServiceError('Nothing to undo.', 'validation')
         }
         active[active.length - 1].isVoided = true
+        const innings = data.innings.find((i) => i.id === inningsId)
+        if (innings) syncMatchStatus(innings.matchId)
         store.save()
         return reduceInnings(inningsId)
       })
