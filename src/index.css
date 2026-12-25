@@ -1,0 +1,145 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:is(.dark *));
+
+/* ---------------------------------------------------------------------------
+   CricketHub design tokens
+   Light palette on :root, dark palette on .dark. Tailwind utilities are wired
+   to these variables through @theme inline below, so components never hard-code
+   hex colours.
+--------------------------------------------------------------------------- */
+
+:root {
+  --background: #f6f7f4;
+  --surface: #ffffff;
+  --border: #dde3dd;
+  --divider: #eef1ee;
+  --foreground: #14201b;
+  --muted-foreground: #55615b;
+  --input-border: #767676;
+
+  --primary: #0f6b4b;
+  --primary-foreground: #ffffff;
+  --primary-tint: #e6f2ec;
+
+  --sidebar: #14201b;
+  --sidebar-foreground: #c9d3cd;
+  --sidebar-active: #0f6b4b;
+  --sidebar-active-foreground: #ffffff;
+
+  --danger: #b3261e;
+  --danger-foreground: #ffffff;
+
+  --extras: #fff3d6;
+  --extras-foreground: #6b4a00;
+
+  --disabled: #dde3dd;
+  --disabled-foreground: #3f4a44;
+
+  --skeleton: #e3e8e4;
+}
+
+.dark {
+  --background: #0e1512;
+  --surface: #16201b;
+  --border: #2a3731;
+  --divider: #1f2b25;
+  --foreground: #e8eeea;
+  --muted-foreground: #9aa8a0;
+  --input-border: #46554d;
+
+  --primary: #3fb688;
+  --primary-foreground: #06150f;
+  --primary-tint: #12302a;
+
+  --sidebar: #0a100d;
+  --sidebar-foreground: #c9d3cd;
+  --sidebar-active: #3fb688;
+  --sidebar-active-foreground: #06150f;
+
+  --danger: #f2766b;
+  --danger-foreground: #1a0d0c;
+
+  --extras: #3a2e0f;
+  --extras-foreground: #f3d58a;
+
+  --disabled: #232e28;
+  --disabled-foreground: #7a8a82;
+
+  --skeleton: #223029;
+}
+
+@theme inline {
+  --font-sans:
+    'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI',
+    Roboto, sans-serif;
+
+  /* Colours */
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --color-divider: var(--divider);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted-foreground);
+  --color-input-border: var(--input-border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-tint: var(--primary-tint);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-active: var(--sidebar-active);
+  --color-sidebar-active-foreground: var(--sidebar-active-foreground);
+  --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-extras: var(--extras);
+  --color-extras-foreground: var(--extras-foreground);
+  --color-disabled: var(--disabled);
+  --color-disabled-foreground: var(--disabled-foreground);
+  --color-skeleton: var(--skeleton);
+
+  /* Type scale (px per spec) */
+  --text-title: 1.625rem; /* 26px page title */
+  --text-title--line-height: 1.25;
+  --text-section-title: 1rem; /* 16px section title */
+  --text-section-title--line-height: 1.4;
+  --text-body: 0.875rem; /* 14px body */
+  --text-body--line-height: 1.5;
+  --text-caption: 0.8125rem; /* 13px caption */
+  --text-caption--line-height: 1.4;
+  --text-score: 2.75rem; /* 44px big score */
+  --text-score--line-height: 1.1;
+  --text-stat: 1.875rem; /* 30px stat number */
+  --text-stat--line-height: 1.2;
+
+  /* Radii */
+  --radius-control: 0.625rem; /* 10px buttons and inputs */
+  --radius-card: 1rem; /* 16px cards */
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background font-sans text-foreground antialiased;
+  }
+
+  /* Accessible focus indicator for every focusable element. Components refine
+     this with their own ring where a tighter treatment is needed. */
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}

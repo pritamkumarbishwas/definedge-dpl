@@ -1,0 +1,687 @@
+import type {
+  BallEvent,
+  Innings,
+  Match,
+  MatchEvent,
+  MatchPlayer,
+  MatchStatus,
+  OrgMember,
+  Organization,
+  Player,
+  Team,
+  TeamPlayer,
+  Tournament,
+  TournamentPoints,
+  User,
+} from '@/types/domain'
+
+import { simulateInnings } from './innings'
+import { createRng, pick, type Rng } from './prng'
+
+const CREATED_AT = '2026-01-05T09:00:00.000Z'
+
+export interface SeedData {
+  organization: Organization
+  users: User[]
+  orgMembers: OrgMember[]
+  teams: Team[]
+  players: Player[]
+  teamPlayers: TeamPlayer[]
+  matches: Match[]
+  matchPlayers: MatchPlayer[]
+  innings: Innings[]
+  ballEvents: BallEvent[]
+  matchEvents: MatchEvent[]
+  tournaments: Tournament[]
+  tournamentPoints: TournamentPoints[]
+}
+
+const FALCONS = 'team-falcons'
+const TITANS = 'team-titans'
+const LIONS = 'team-lions'
+const HAWKS = 'team-hawks'
+const EAGLES = 'team-eagles'
+
+const TEAM_DEFS = [
+  {
+    id: FALCONS,
+    slug: 'falcons',
+    name: 'Falcons CC',
+    shortName: 'FLC',
+    color: '#2563eb',
+    homeVenue: 'Greenfield Stadium',
+  },
+  {
+    id: TITANS,
+    slug: 'titans',
+    name: 'Titans CC',
+    shortName: 'TTN',
+    color: '#dc2626',
+    homeVenue: 'Riverside Ground',
+  },
+  {
+    id: LIONS,
+    slug: 'lions',
+    name: 'Lions CC',
+    shortName: 'LNS',
+    color: '#d97706',
+    homeVenue: 'Greenfield Stadium',
+  },
+  {
+    id: HAWKS,
+    slug: 'hawks',
+    name: 'Hawks CC',
+    shortName: 'HWK',
+    color: '#7c3aed',
+    homeVenue: 'Riverside Ground',
+  },
+  {
+    id: EAGLES,
+    slug: 'eagles',
+    name: 'Eagles CC',
+    shortName: 'EGL',
+    color: '#0d9488',
+    homeVenue: 'Greenfield Stadium',
+  },
+] as const
+
+const USER_DEFS = [
+  { id: 'user-priya', name: 'Priya Nair', role: 'admin' },
+  { id: 'user-arjun', name: 'Arjun Mehta', role: 'captain' },
+  { id: 'user-sanya', name: 'Sanya Kapoor', role: 'captain' },
+  { id: 'user-rohan', name: 'Rohan Iyer', role: 'captain' },
+  { id: 'user-nisha', name: 'Nisha Rao', role: 'captain' },
+  { id: 'user-dev', name: 'Dev Pillai', role: 'captain' },
+  { id: 'user-meera', name: 'Meera Joshi', role: 'scorer' },
+  { id: 'user-kabir', name: 'Kabir Singh', role: 'scorer' },
+  { id: 'user-ananya', name: 'Ananya Desai', role: 'scorer' },
+  { id: 'user-vikram', name: 'Vikram Bose', role: 'viewer' },
+  { id: 'user-tara', name: 'Tara Malhotra', role: 'viewer' },
+  { id: 'user-rehan', name: 'Rehan Ahmed', role: 'viewer' },
+] as const
+
+const FIRST_NAMES = [
+  'Aarav',
+  'Ishaan',
+  'Meera',
+  'Kabir',
+  'Ananya',
+  'Rohan',
+  'Priya',
+  'Vikram',
+  'Nisha',
+  'Arjun',
+  'Sanya',
+  'Dev',
+  'Tara',
+  'Rehan',
+  'Aisha',
+  'Karan',
+  'Omar',
+  'Fatima',
+  'Sameer',
+  'Zara',
+  'Ravi',
+  'Nina',
+  'Aditya',
+  'Leela',
+  'Marcus',
+  'Chloe',
+  'Daniel',
+  'Finn',
+  'Noor',
+  'Elena',
+]
+
+const LAST_NAMES = [
+  'Nair',
+  'Sharma',
+  'Patel',
+  'Khan',
+  'Singh',
+  'Iyer',
+  'Reddy',
+  'Mehta',
+  'Joshi',
+  'Chen',
+  'Okafor',
+  'Silva',
+  'Gomes',
+  'Fernandes',
+  'Kapoor',
+  'Bose',
+]
+
+const BATTING_STYLES = ['right-hand', 'left-hand'] as const
+const BOWLING_STYLES = [
+  'right-arm medium',
+  'right-arm off-break',
+  'left-arm orthodox',
+  'right-arm fast',
+]
+
+function makeName(rng: Rng): string {
+  return `${pick(rng, FIRST_NAMES)} ${pick(rng, LAST_NAMES)}`
+}
+
+function makeEmail(name: string): string {
+  const [first, last] = name.toLowerCase().split(' ')
+  return `${first}.${last}@crickethub.demo`
+}
+
+interface InningsSpec {
+  battingTeamId: string
+  bowlingTeamId: string
+  order: number
+  runs: number
+  wickets: number
+  legalBalls: number
+  extras: number
+  seed: number
+}
+
+interface MatchDef {
+  id: string
+  teamAId: string
+  teamBId: string
+  venue: string
+  startsAt: string
+  status: MatchStatus
+  tournamentId?: string
+  scorerUserId?: string
+  tossWinnerTeamId?: string
+  tossDecision?: 'bat' | 'bowl'
+  hasXI: boolean
+  innings: InningsSpec[]
+  events?: Array<{ type: MatchEvent['type']; message: string }>
+}
+
+const MATCH_DEFS: MatchDef[] = [
+  {
+    id: 'match-m1',
+    teamAId: FALCONS,
+    teamBId: TITANS,
+    venue: 'Greenfield Stadium',
+    startsAt: '2026-12-24T09:30:00.000Z',
+    status: 'live',
+    tournamentId: 'tournament-winter-cup',
+    scorerUserId: 'user-meera',
+    tossWinnerTeamId: TITANS,
+    tossDecision: 'bat',
+    hasXI: true,
+    innings: [
+      {
+        battingTeamId: TITANS,
+        bowlingTeamId: FALCONS,
+        order: 1,
+        runs: 168,
+        wickets: 7,
+        legalBalls: 120,
+        extras: 5,
+        seed: 101,
+      },
+      {
+        battingTeamId: FALCONS,
+        bowlingTeamId: TITANS,
+        order: 2,
+        runs: 142,
+        wickets: 4,
+        legalBalls: 98,
+        extras: 4,
+        seed: 102,
+      },
+    ],
+    events: [
+      { type: 'note', message: 'Falcons need 27 runs off 22 balls to win.' },
+    ],
+  },
+  {
+    id: 'match-m2',
+    teamAId: LIONS,
+    teamBId: HAWKS,
+    venue: 'Riverside Ground',
+    startsAt: '2026-12-25T09:30:00.000Z',
+    status: 'live',
+    scorerUserId: 'user-kabir',
+    tossWinnerTeamId: LIONS,
+    tossDecision: 'bat',
+    hasXI: true,
+    innings: [
+      {
+        battingTeamId: LIONS,
+        bowlingTeamId: HAWKS,
+        order: 1,
+        runs: 156,
+        wickets: 6,
+        legalBalls: 120,
+        extras: 4,
+        seed: 201,
+      },
+      {
+        battingTeamId: HAWKS,
+        bowlingTeamId: LIONS,
+        order: 2,
+        runs: 88,
+        wickets: 2,
+        legalBalls: 69,
+        extras: 3,
+        seed: 202,
+      },
+    ],
+  },
+  {
+    id: 'match-c1',
+    teamAId: EAGLES,
+    teamBId: FALCONS,
+    venue: 'Greenfield Stadium',
+    startsAt: '2026-12-10T09:30:00.000Z',
+    status: 'completed',
+    scorerUserId: 'user-ananya',
+    tossWinnerTeamId: EAGLES,
+    tossDecision: 'bat',
+    hasXI: true,
+    innings: [
+      {
+        battingTeamId: EAGLES,
+        bowlingTeamId: FALCONS,
+        order: 1,
+        runs: 134,
+        wickets: 10,
+        legalBalls: 120,
+        extras: 6,
+        seed: 301,
+      },
+      {
+        battingTeamId: FALCONS,
+        bowlingTeamId: EAGLES,
+        order: 2,
+        runs: 134,
+        wickets: 9,
+        legalBalls: 120,
+        extras: 5,
+        seed: 302,
+      },
+    ],
+    events: [
+      {
+        type: 'note',
+        message: 'Match tied at 134 — Super Over decided the winner.',
+      },
+    ],
+  },
+  {
+    id: 'match-c2',
+    teamAId: HAWKS,
+    teamBId: EAGLES,
+    venue: 'Riverside Ground',
+    startsAt: '2026-12-12T09:30:00.000Z',
+    status: 'no-result',
+    scorerUserId: 'user-meera',
+    hasXI: true,
+    innings: [
+      {
+        battingTeamId: HAWKS,
+        bowlingTeamId: EAGLES,
+        order: 1,
+        runs: 87,
+        wickets: 3,
+        legalBalls: 72,
+        extras: 3,
+        seed: 401,
+      },
+    ],
+    events: [
+      { type: 'rain-break', message: 'Rain ended the game with no result.' },
+    ],
+  },
+  {
+    id: 'match-c3',
+    teamAId: TITANS,
+    teamBId: LIONS,
+    venue: 'Greenfield Stadium',
+    startsAt: '2026-12-08T09:30:00.000Z',
+    status: 'completed',
+    tournamentId: 'tournament-winter-cup',
+    scorerUserId: 'user-kabir',
+    tossWinnerTeamId: LIONS,
+    tossDecision: 'bowl',
+    hasXI: true,
+    innings: [
+      {
+        battingTeamId: TITANS,
+        bowlingTeamId: LIONS,
+        order: 1,
+        runs: 145,
+        wickets: 8,
+        legalBalls: 120,
+        extras: 5,
+        seed: 501,
+      },
+      {
+        battingTeamId: LIONS,
+        bowlingTeamId: TITANS,
+        order: 2,
+        runs: 130,
+        wickets: 10,
+        legalBalls: 114,
+        extras: 4,
+        seed: 502,
+      },
+    ],
+  },
+  {
+    id: 'match-c4',
+    teamAId: LIONS,
+    teamBId: EAGLES,
+    venue: 'Riverside Ground',
+    startsAt: '2026-12-15T09:30:00.000Z',
+    status: 'completed',
+    scorerUserId: 'user-ananya',
+    tossWinnerTeamId: EAGLES,
+    tossDecision: 'bat',
+    hasXI: true,
+    innings: [
+      {
+        battingTeamId: EAGLES,
+        bowlingTeamId: LIONS,
+        order: 1,
+        runs: 160,
+        wickets: 5,
+        legalBalls: 120,
+        extras: 6,
+        seed: 601,
+      },
+      {
+        battingTeamId: LIONS,
+        bowlingTeamId: EAGLES,
+        order: 2,
+        runs: 161,
+        wickets: 4,
+        legalBalls: 112,
+        extras: 5,
+        seed: 602,
+      },
+    ],
+  },
+  {
+    id: 'match-u1',
+    teamAId: FALCONS,
+    teamBId: LIONS,
+    venue: 'Greenfield Stadium',
+    startsAt: '2026-12-30T09:30:00.000Z',
+    status: 'upcoming',
+    tournamentId: 'tournament-winter-cup',
+    scorerUserId: 'user-meera',
+    hasXI: true,
+    innings: [],
+  },
+  {
+    id: 'match-u2',
+    teamAId: TITANS,
+    teamBId: HAWKS,
+    venue: 'Riverside Ground',
+    startsAt: '2027-01-04T09:30:00.000Z',
+    status: 'upcoming',
+    hasXI: false,
+    innings: [],
+  },
+  {
+    id: 'match-u3',
+    teamAId: FALCONS,
+    teamBId: EAGLES,
+    venue: 'Greenfield Stadium',
+    startsAt: '2027-01-06T09:30:00.000Z',
+    status: 'upcoming',
+    hasXI: true,
+    innings: [],
+  },
+]
+
+export function createSeedData(): SeedData {
+  const rng = createRng(0xc0ffee)
+
+  const organization: Organization = {
+    id: 'org-metro',
+    name: 'Metro Cricket Association',
+    slug: 'metro-ca',
+    createdAt: CREATED_AT,
+  }
+
+  const users: User[] = USER_DEFS.map((def) => ({
+    id: def.id,
+    orgId: organization.id,
+    name: def.name,
+    email: makeEmail(def.name),
+    createdAt: CREATED_AT,
+  }))
+
+  const orgMembers: OrgMember[] = USER_DEFS.map((def, index) => ({
+    id: `member-${index + 1}`,
+    orgId: organization.id,
+    userId: def.id,
+    role: def.role,
+    createdAt: CREATED_AT,
+  }))
+
+  const teams: Team[] = []
+  const players: Player[] = []
+  const teamPlayers: TeamPlayer[] = []
+  const playerIdsByTeam = new Map<string, string[]>()
+
+  for (const def of TEAM_DEFS) {
+    teams.push({
+      id: def.id,
+      orgId: organization.id,
+      name: def.name,
+      shortName: def.shortName,
+      color: def.color,
+      homeVenue: def.homeVenue,
+      createdAt: CREATED_AT,
+    })
+
+    const ids: string[] = []
+    for (let p = 0; p < 12; p += 1) {
+      const id = `player-${def.slug}-${p + 1}`
+      ids.push(id)
+
+      const isMinor = p === 9
+      const isGuest = p === 10 || p === 11
+      const name = makeName(rng)
+      const role =
+        p === 1
+          ? 'wicket-keeper'
+          : p % 3 === 0
+            ? 'batter'
+            : p % 3 === 1
+              ? 'bowler'
+              : 'all-rounder'
+
+      players.push({
+        id,
+        orgId: organization.id,
+        name,
+        role,
+        battingStyle: pick(rng, BATTING_STYLES),
+        bowlingStyle: pick(rng, BOWLING_STYLES),
+        isMinor,
+        profilePrivate: isMinor,
+        email: isGuest || isMinor ? undefined : makeEmail(name),
+        createdAt: CREATED_AT,
+      })
+
+      teamPlayers.push({
+        id: `tp-${def.slug}-${p + 1}`,
+        teamId: def.id,
+        playerId: id,
+        isCaptain: p === 0,
+        isKeeper: p === 1,
+        isGuest,
+        squadNumber: isGuest ? undefined : p + 1,
+        joinedAt: CREATED_AT,
+      })
+    }
+    playerIdsByTeam.set(def.id, ids)
+  }
+
+  const tournaments: Tournament[] = [
+    {
+      id: 'tournament-winter-cup',
+      orgId: organization.id,
+      name: 'Winter Cup',
+      format: 'T20',
+      teamIds: [FALCONS, TITANS, LIONS, HAWKS],
+      venue: 'Greenfield Stadium',
+      startDate: '2026-12-01',
+      endDate: '2027-01-10',
+      pointsPerWin: 2,
+      pointsPerTie: 1,
+      createdAt: CREATED_AT,
+    },
+  ]
+
+  const matches: Match[] = []
+  const matchPlayers: MatchPlayer[] = []
+  const innings: Innings[] = []
+  const ballEvents: BallEvent[] = []
+  const matchEvents: MatchEvent[] = []
+
+  for (const def of MATCH_DEFS) {
+    matches.push({
+      id: def.id,
+      orgId: organization.id,
+      tournamentId: def.tournamentId,
+      teamAId: def.teamAId,
+      teamBId: def.teamBId,
+      venue: def.venue,
+      startsAt: def.startsAt,
+      status: def.status,
+      format: 'T20',
+      oversLimit: 20,
+      tossWinnerTeamId: def.tossWinnerTeamId,
+      tossDecision: def.tossDecision,
+      scorerUserId: def.scorerUserId,
+      createdAt: CREATED_AT,
+    })
+
+    if (def.hasXI) {
+      for (const teamId of [def.teamAId, def.teamBId]) {
+        const ids = playerIdsByTeam.get(teamId) ?? []
+        ids.slice(0, 11).forEach((playerId, index) => {
+          matchPlayers.push({
+            id: `mp-${def.id}-${teamId}-${index + 1}`,
+            matchId: def.id,
+            teamId,
+            playerId,
+            isCaptain: index === 0,
+            isKeeper: index === 1,
+            isStartingXI: true,
+            battingOrder: index + 1,
+          })
+        })
+      }
+    }
+
+    for (const spec of def.innings) {
+      const inningsId = `${def.id}-innings-${spec.order}`
+      innings.push({
+        id: inningsId,
+        matchId: def.id,
+        teamId: spec.battingTeamId,
+        battingOrder: spec.order,
+        createdAt: def.startsAt,
+      })
+
+      const battingIds = playerIdsByTeam.get(spec.battingTeamId) ?? []
+      const bowlingIds = playerIdsByTeam.get(spec.bowlingTeamId) ?? []
+
+      ballEvents.push(
+        ...simulateInnings({
+          inningsId,
+          battingOrder: battingIds,
+          bowlers: bowlingIds.slice(2, 10),
+          targetRuns: spec.runs,
+          wickets: spec.wickets,
+          legalBalls: spec.legalBalls,
+          extrasCount: spec.extras,
+          maxOversPerBowler: 4,
+          seed: spec.seed,
+          recordedAt: def.startsAt,
+          recordedByUserId: def.scorerUserId,
+        }),
+      )
+    }
+
+    for (const [index, event] of (def.events ?? []).entries()) {
+      matchEvents.push({
+        id: `me-${def.id}-${index + 1}`,
+        matchId: def.id,
+        type: event.type,
+        message: event.message,
+        createdAt: def.startsAt,
+      })
+    }
+  }
+
+  const tournamentPoints: TournamentPoints[] = [
+    {
+      tournamentId: 'tournament-winter-cup',
+      teamId: TITANS,
+      played: 1,
+      won: 1,
+      lost: 0,
+      tied: 0,
+      noResult: 0,
+      points: 2,
+      netRunRate: 0.42,
+    },
+    {
+      tournamentId: 'tournament-winter-cup',
+      teamId: FALCONS,
+      played: 1,
+      won: 0,
+      lost: 1,
+      tied: 0,
+      noResult: 0,
+      points: 0,
+      netRunRate: -0.31,
+    },
+    {
+      tournamentId: 'tournament-winter-cup',
+      teamId: LIONS,
+      played: 1,
+      won: 0,
+      lost: 0,
+      tied: 0,
+      noResult: 0,
+      points: 0,
+      netRunRate: 0,
+    },
+    {
+      tournamentId: 'tournament-winter-cup',
+      teamId: HAWKS,
+      played: 0,
+      won: 0,
+      lost: 0,
+      tied: 0,
+      noResult: 0,
+      points: 0,
+      netRunRate: 0,
+    },
+  ]
+
+  return {
+    organization,
+    users,
+    orgMembers,
+    teams,
+    players,
+    teamPlayers,
+    matches,
+    matchPlayers,
+    innings,
+    ballEvents,
+    matchEvents,
+    tournaments,
+    tournamentPoints,
+  }
+}

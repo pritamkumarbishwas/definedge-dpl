@@ -1,0 +1,511 @@
+import { reduce, type InningsState } from '@/engine'
+import type {
+  BallEvent,
+  Id,
+  Match,
+  MatchStatus,
+  Player,
+  Team,
+} from '@/types/domain'
+
+import { devControls } from '../dev-controls'
+import {
+  ServiceError,
+  type AppSettings,
+  type AuthApi,
+  type AuthSession,
+  type MatchesApi,
+  type MatchDetail,
+  type MatchSummary,
+  type PlayersApi,
+  type ScoringApi,
+  type SettingsApi,
+  type ServiceBundle,
+  type TeamDetail,
+  type TeamsApi,
+  type TournamentsApi,
+  type TournamentDetail,
+  type TournamentStanding,
+} from '../types'
+import { readJson, removeKey, simulate, store, writeJson } from './store'
+
+const SESSION_KEY = 'crickethub.demo.session.v1'
+const SETTINGS_KEY = 'crickethub.demo.settings.v1'
+const DEMO_PASSWORD = 'demo1234'
+const DEFAULT_ADMIN_ID = 'user-priya'
+
+// ---------------------------------------------------------------------------
+// Store query helpers
+// ---------------------------------------------------------------------------
+
+function requireTeam(teamId: Id): Team {
+  const team = store.get().teams.find((t) => t.id === teamId)
+  if (!team) throw new ServiceError(`Team not found: ${teamId}`, 'not-found')
+  return team
+}
+
+function inningsEvents(inningsId: Id): BallEvent[] {
+  return store.get().ballEvents.filter((event) => event.inningsId === inningsId)
+}
+
+function playersByTeam(teamId: Id): Player[] {
+  const data = store.get()
+  const ids = new Set(
+    data.teamPlayers
+      .filter((tp) => tp.teamId === teamId)
+      .map((tp) => tp.playerId),
+  )
+  return data.players.filter((player) => ids.has(player.id))
+}
+
+function startingXI(matchId: Id, teamId: Id): Id[] {
+  return store
+    .get()
+    .matchPlayers.filter(
+      (mp) => mp.matchId === matchId && mp.teamId === teamId && mp.isStartingXI,
+    )
+    .sort((a, b) => (a.battingOrder ?? 99) - (b.battingOrder ?? 99))
+    .map((mp) => mp.playerId)
+}
+
+function opposingTeamId(match: Match, teamId: Id): Id {
+  return match.teamAId === teamId ? match.teamBId : match.teamAId
+}
+
+/**
+ * Reduce one innings to its live state. For a chase innings the target is
+ * derived from the first innings' current total, so the chase metrics stay
+ * correct as balls are recorded.
+ */
+function reduceInnings(inningsId: Id): InningsState {
+  const data = store.get()
+  const innings = data.innings.find((i) => i.id === inningsId)
+  if (!innings)
+    throw new ServiceError(`Innings not found: ${inningsId}`, 'not-found')
+  const match = data.matches.find((m) => m.id === innings.matchId)
+  if (!match) throw new ServiceError('Match not found for innings', 'not-found')
+
+  let targetRuns: number | null = null
+  if (innings.battingOrder === 2) {
+    const first = data.innings.find(
+      (i) => i.matchId === match.id && i.battingOrder === 1,
+    )
+    if (first) {
+      const firstState = reduce(inningsEvents(first.id), {
+        oversLimit: match.oversLimit,
+      })
+      targetRuns = firstState.runs + 1
+    }
+  }
+
+  return reduce(inningsEvents(inningsId), {
+    oversLimit: match.oversLimit,
+    targetRuns,
+  })
+}
+
+function statusRank(status: MatchStatus): number {
+  switch (status) {
+    case 'live':
+      return 0
+    case 'upcoming':
+      return 1
+    case 'completed':
+      return 2
+    case 'no-result':
+      return 3
+    case 'abandoned':
+      return 4
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+
+function createAuth(): AuthApi {
+  return {
+    async signIn(input) {
+      return simulate(() => {
+        const email = input.email.trim().toLowerCase()
+        if (!email) {
+          throw new ServiceError('Email is required.', 'validation')
+        }
+        if (input.password !== DEMO_PASSWORD) {
+          throw new ServiceError(
+            `Incorrect password. The demo password is "${DEMO_PASSWORD}".`,
+            'unauthorized',
+          )
+        }
+        const data = store.get()
+        // Sign in as the matching seeded user when the email is known, so all
+        // four roles can be exercised; otherwise fall back to the default admin.
+        const matched = data.users.find(
+          (user) => user.email.toLowerCase() === email,
+        )
+        const user =
+          matched ?? data.users.find((u) => u.id === DEFAULT_ADMIN_ID)
+        if (!user) {
+          throw new ServiceError('Demo user unavailable.', 'not-found')
+        }
+        const role =
+          data.orgMembers.find((member) => member.userId === user.id)?.role ??
+          'viewer'
+        const session: AuthSession = { user, role }
+        writeJson(SESSION_KEY, session)
+        return session
+      })
+    },
+    async signOut() {
+      return simulate(() => {
+        removeKey(SESSION_KEY)
+      })
+    },
+    async getSession() {
+      return simulate(() => readJson<AuthSession | null>(SESSION_KEY, null))
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Matches
+// ---------------------------------------------------------------------------
+
+function toSummary(match: Match): MatchSummary {
+  const summary: MatchSummary = {
+    match,
+    teamA: requireTeam(match.teamAId),
+    teamB: requireTeam(match.teamBId),
+  }
+  if (match.status === 'live' || match.status === 'completed') {
+    summary.scores = store
+      .get()
+      .innings.filter((innings) => innings.matchId === match.id)
+      .sort((a, b) => a.battingOrder - b.battingOrder)
+      .map((innings) => {
+        const state = reduceInnings(innings.id)
+        return {
+          inningsId: innings.id,
+          teamId: innings.teamId,
+          runs: state.runs,
+          wickets: state.wickets,
+          overs: state.overs,
+          isComplete: state.isComplete,
+        }
+      })
+  }
+  return summary
+}
+
+function toDetail(match: Match): MatchDetail {
+  const data = store.get()
+  const xis = data.matchPlayers
+    .filter((mp) => mp.matchId === match.id)
+    .sort((a, b) => {
+      const teamOrder =
+        (a.teamId === match.teamAId ? 0 : 1) -
+        (b.teamId === match.teamAId ? 0 : 1)
+      if (teamOrder !== 0) return teamOrder
+      return (a.battingOrder ?? 99) - (b.battingOrder ?? 99)
+    })
+
+  const playerIds = new Set(xis.map((mp) => mp.playerId))
+
+  return {
+    match,
+    teamA: requireTeam(match.teamAId),
+    teamB: requireTeam(match.teamBId),
+    tournament: match.tournamentId
+      ? data.tournaments.find((t) => t.id === match.tournamentId)
+      : undefined,
+    xis,
+    innings: data.innings
+      .filter((innings) => innings.matchId === match.id)
+      .sort((a, b) => a.battingOrder - b.battingOrder)
+      .map((innings) => ({
+        innings,
+        team: requireTeam(innings.teamId),
+        state: reduceInnings(innings.id),
+      })),
+    events: data.matchEvents
+      .filter((event) => event.matchId === match.id)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    players: data.players.filter((player) => playerIds.has(player.id)),
+  }
+}
+
+function createMatches(): MatchesApi {
+  return {
+    async list() {
+      return simulate(() =>
+        store
+          .get()
+          .matches.slice()
+          .sort(
+            (a, b) =>
+              statusRank(a.status) - statusRank(b.status) ||
+              a.startsAt.localeCompare(b.startsAt),
+          )
+          .map(toSummary),
+      )
+    },
+    async get(matchId) {
+      return simulate(() => {
+        const match = store.get().matches.find((m) => m.id === matchId)
+        if (!match)
+          throw new ServiceError(`Match not found: ${matchId}`, 'not-found')
+        return toDetail(match)
+      })
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Teams & players
+// ---------------------------------------------------------------------------
+
+function createTeams(): TeamsApi {
+  return {
+    async list() {
+      return simulate(() => store.get().teams.slice())
+    },
+    async get(teamId) {
+      return simulate(() => {
+        const team = requireTeam(teamId)
+        const detail: TeamDetail = { ...team, players: playersByTeam(teamId) }
+        return detail
+      })
+    },
+  }
+}
+
+function createPlayers(): PlayersApi {
+  return {
+    async list() {
+      return simulate(() => store.get().players.slice())
+    },
+    async get(playerId) {
+      return simulate(() => {
+        const player = store.get().players.find((p) => p.id === playerId)
+        if (!player) {
+          throw new ServiceError(`Player not found: ${playerId}`, 'not-found')
+        }
+        return player
+      })
+    },
+    async listByTeam(teamId) {
+      return simulate(() => playersByTeam(teamId))
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Scoring
+// ---------------------------------------------------------------------------
+
+let recordedEventCounter = 0
+
+function nextEventId(): string {
+  recordedEventCounter += 1
+  return `ball-recorded-${Date.now()}-${recordedEventCounter}`
+}
+
+function createScoring(): ScoringApi {
+  return {
+    async getState(inningsId) {
+      return simulate(() => reduceInnings(inningsId))
+    },
+    async recordBall(input) {
+      return simulate(() => {
+        const data = store.get()
+        const innings = data.innings.find((i) => i.id === input.inningsId)
+        if (!innings) {
+          throw new ServiceError(
+            `Innings not found: ${input.inningsId}`,
+            'not-found',
+          )
+        }
+        const match = data.matches.find((m) => m.id === innings.matchId)
+        if (!match)
+          throw new ServiceError('Match not found for innings', 'not-found')
+
+        const state = reduceInnings(input.inningsId)
+        if (state.isComplete) {
+          throw new ServiceError(
+            'This innings is already complete.',
+            'validation',
+          )
+        }
+
+        const events = inningsEvents(input.inningsId)
+        const last = events[events.length - 1]
+
+        const isLegalDelivery =
+          input.extraType !== 'wide' && input.extraType !== 'no-ball'
+
+        let over = state.currentOverNumber || 1
+        const legalInCurrentOver = events.filter(
+          (event) =>
+            event.over === over &&
+            event.extraType !== 'wide' &&
+            event.extraType !== 'no-ball',
+        ).length
+        if (legalInCurrentOver >= 6) over += 1
+        const ballInOver = Math.max(
+          1,
+          legalInCurrentOver + (isLegalDelivery ? 1 : 0),
+        )
+
+        const battingIds = startingXI(match.id, innings.teamId)
+        const bowlingIds = startingXI(
+          match.id,
+          opposingTeamId(match, innings.teamId),
+        )
+
+        const strikerId = state.strikerId ?? battingIds[0]
+        const nonStrikerId =
+          state.nonStrikerId ??
+          battingIds.find((id) => id !== strikerId) ??
+          battingIds[1]
+        const bowlerId = last?.bowlerId ?? bowlingIds[0]
+
+        if (!strikerId || !nonStrikerId || !bowlerId) {
+          throw new ServiceError(
+            'No playing XI declared for this match — set the line-ups first.',
+            'validation',
+          )
+        }
+
+        const extraRuns = input.extraRuns ?? (input.extraType ? 1 : 0)
+        const event: BallEvent = {
+          id: nextEventId(),
+          inningsId: input.inningsId,
+          over,
+          ballInOver,
+          strikerId,
+          nonStrikerId,
+          bowlerId,
+          runsOffBat: input.runsOffBat,
+          extraType: input.extraType,
+          extraRuns,
+          totalRuns: input.runsOffBat + extraRuns,
+          isWicket: input.isWicket ?? false,
+          wicketKind: input.wicketKind,
+          dismissedPlayerId: input.isWicket
+            ? (input.dismissedPlayerId ?? strikerId)
+            : undefined,
+          isFreeHit: false,
+          isVoided: false,
+          recordedAt: new Date().toISOString(),
+          recordedByUserId: input.recordedByUserId,
+          commentary: input.commentary,
+        }
+
+        data.ballEvents.push(event)
+        store.save()
+        return reduceInnings(input.inningsId)
+      })
+    },
+    async undoLastBall(inningsId) {
+      return simulate(() => {
+        const data = store.get()
+        const active = data.ballEvents.filter(
+          (event) => event.inningsId === inningsId && !event.isVoided,
+        )
+        if (active.length === 0) {
+          throw new ServiceError('Nothing to undo.', 'validation')
+        }
+        active[active.length - 1].isVoided = true
+        store.save()
+        return reduceInnings(inningsId)
+      })
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tournaments
+// ---------------------------------------------------------------------------
+
+function createTournaments(): TournamentsApi {
+  return {
+    async list() {
+      return simulate(() => store.get().tournaments.slice())
+    },
+    async get(tournamentId) {
+      return simulate(() => {
+        const data = store.get()
+        const tournament = data.tournaments.find((t) => t.id === tournamentId)
+        if (!tournament) {
+          throw new ServiceError(
+            `Tournament not found: ${tournamentId}`,
+            'not-found',
+          )
+        }
+        const standings: TournamentStanding[] = data.tournamentPoints
+          .filter((points) => points.tournamentId === tournamentId)
+          .sort((a, b) => b.points - a.points || b.netRunRate - a.netRunRate)
+          .map((points) => ({ team: requireTeam(points.teamId), points }))
+        const detail: TournamentDetail = { tournament, standings }
+        return detail
+      })
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+function currentSettings(): AppSettings {
+  const stored = readJson<Partial<AppSettings>>(SETTINGS_KEY, {})
+  return {
+    theme: stored.theme ?? 'system',
+    devControls: devControls.get(),
+  }
+}
+
+function createSettings(): SettingsApi {
+  return {
+    async get() {
+      return simulate(() => currentSettings())
+    },
+    async update(patch) {
+      return simulate(() => {
+        const stored = readJson<Partial<AppSettings>>(SETTINGS_KEY, {})
+        const next = { ...stored, ...patch }
+        writeJson(SETTINGS_KEY, next)
+        return currentSettings()
+      })
+    },
+    async setDevControls(patch) {
+      return simulate(() => {
+        devControls.set(patch)
+        return currentSettings()
+      })
+    },
+    async resetDemoData() {
+      return simulate(() => {
+        store.reset()
+        removeKey(SESSION_KEY)
+        devControls.reset()
+      })
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bundle
+// ---------------------------------------------------------------------------
+
+export function createDemoServices(): ServiceBundle {
+  return {
+    auth: createAuth(),
+    matches: createMatches(),
+    teams: createTeams(),
+    players: createPlayers(),
+    scoring: createScoring(),
+    tournaments: createTournaments(),
+    settings: createSettings(),
+  }
+}

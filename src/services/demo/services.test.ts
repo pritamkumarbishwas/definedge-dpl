@@ -1,0 +1,191 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { devControls } from '../dev-controls'
+import { ServiceError } from '../types'
+import { createDemoServices } from './services'
+import { store } from './store'
+
+/**
+ * The demo services add 300-600ms of simulated latency per call. Fake timers
+ * let the suite run instantly while still exercising the real code path.
+ */
+async function call<T>(fn: () => Promise<T>): Promise<T> {
+  const promise = fn()
+  // Attach a handler immediately so a rejection during timer advancement is
+  // not reported as unhandled before the test gets a chance to await it.
+  void promise.catch(() => {})
+  await vi.advanceTimersByTimeAsync(1000)
+  return promise
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  window.localStorage.clear()
+  store.reset()
+  devControls.reset()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('matches service', () => {
+  const services = createDemoServices()
+
+  it('lists all nine matches with live matches first', async () => {
+    const matches = await call(() => services.matches.list())
+    expect(matches).toHaveLength(9)
+    expect(matches[0].match.status).toBe('live')
+  })
+
+  it('exposes the M1 scoreline in the list', async () => {
+    const matches = await call(() => services.matches.list())
+    const m1 = matches.find((entry) => entry.match.id === 'match-m1')
+    expect(m1?.scores).toHaveLength(2)
+
+    const titans = m1?.scores?.find((score) => score.teamId === 'team-titans')
+    expect(titans?.runs).toBe(168)
+    expect(titans?.wickets).toBe(7)
+    expect(titans?.overs).toBe('20.0')
+
+    const falcons = m1?.scores?.find((score) => score.teamId === 'team-falcons')
+    expect(falcons?.runs).toBe(142)
+    expect(falcons?.wickets).toBe(4)
+    expect(falcons?.overs).toBe('16.2')
+  })
+
+  it('returns a match detail with reduced chase metrics', async () => {
+    const detail = await call(() => services.matches.get('match-m1'))
+    expect(detail.innings).toHaveLength(2)
+
+    const chase = detail.innings[1]
+    expect(chase.state.runs).toBe(142)
+    expect(chase.state.runsRequired).toBe(27)
+    expect(chase.state.ballsRemaining).toBe(22)
+  })
+
+  it('throws a not-found ServiceError for an unknown match', async () => {
+    await expect(
+      call(() => services.matches.get('does-not-exist')),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+})
+
+describe('teams, players and tournaments', () => {
+  const services = createDemoServices()
+
+  it('lists five teams and sixty players', async () => {
+    const teams = await call(() => services.teams.list())
+    const players = await call(() => services.players.list())
+    expect(teams).toHaveLength(5)
+    expect(players).toHaveLength(60)
+  })
+
+  it('returns a team detail with its squad', async () => {
+    const team = await call(() => services.teams.get('team-falcons'))
+    expect(team.players).toHaveLength(12)
+  })
+
+  it('orders tournament standings by points', async () => {
+    const detail = await call(() =>
+      services.tournaments.get('tournament-winter-cup'),
+    )
+    expect(detail.standings.length).toBeGreaterThan(1)
+    for (let i = 1; i < detail.standings.length; i += 1) {
+      expect(detail.standings[i - 1].points.points).toBeGreaterThanOrEqual(
+        detail.standings[i].points.points,
+      )
+    }
+  })
+})
+
+describe('scoring service', () => {
+  const services = createDemoServices()
+
+  it('reproduces the live chase state', async () => {
+    const state = await call(() =>
+      services.scoring.getState('match-m1-innings-2'),
+    )
+    expect(state.runs).toBe(142)
+    expect(state.runsRequired).toBe(27)
+    expect(state.ballsRemaining).toBe(22)
+    expect(state.isComplete).toBe(false)
+  })
+
+  it('records a boundary then undoes it', async () => {
+    const before = await call(() =>
+      services.scoring.getState('match-m1-innings-2'),
+    )
+    expect(before.runs).toBe(142)
+
+    const after = await call(() =>
+      services.scoring.recordBall({
+        inningsId: 'match-m1-innings-2',
+        runsOffBat: 4,
+      }),
+    )
+    expect(after.runs).toBe(146)
+
+    const undone = await call(() =>
+      services.scoring.undoLastBall('match-m1-innings-2'),
+    )
+    expect(undone.runs).toBe(142)
+  })
+
+  it('refuses to record into a completed innings', async () => {
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-m1-innings-1',
+          runsOffBat: 1,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+})
+
+describe('auth service', () => {
+  const services = createDemoServices()
+
+  it('signs in as the default admin with the demo password', async () => {
+    const session = await call(() =>
+      services.auth.signIn({
+        email: 'anyone@example.com',
+        password: 'demo1234',
+      }),
+    )
+    expect(session.user.id).toBe('user-priya')
+    expect(session.role).toBe('admin')
+
+    const current = await call(() => services.auth.getSession())
+    expect(current?.user.id).toBe('user-priya')
+  })
+
+  it('signs in as the matching seeded user by email', async () => {
+    const session = await call(() =>
+      services.auth.signIn({
+        email: 'vikram.bose@crickethub.demo',
+        password: 'demo1234',
+      }),
+    )
+    expect(session.user.id).toBe('user-vikram')
+    expect(session.role).toBe('viewer')
+  })
+
+  it('rejects an incorrect password', async () => {
+    await expect(
+      call(() =>
+        services.auth.signIn({ email: 'x@example.com', password: 'wrong' }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('clears the session on sign out', async () => {
+    await call(() =>
+      services.auth.signIn({ email: 'x@example.com', password: 'demo1234' }),
+    )
+    await call(() => services.auth.signOut())
+    const current = await call(() => services.auth.getSession())
+    expect(current).toBeNull()
+  })
+})
