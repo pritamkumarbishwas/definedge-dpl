@@ -10,6 +10,7 @@ import { NoAccessPage } from '@/features/auth/no-access-page'
 import { DashboardPage } from '@/features/dashboard/dashboard-page'
 import { HomePage } from '@/features/public/home-page'
 import { PlayersPage } from '@/features/players/players-page'
+import { SettingsPage } from '@/features/settings/settings-page'
 import { TeamDetailPage } from '@/features/teams/team-detail-page'
 import { TeamsPage } from '@/features/teams/teams-page'
 
@@ -51,7 +52,7 @@ export function AppRouter() {
             path="tournaments"
             element={<ComingSoon title="Tournaments" />}
           />
-          <Route path="settings" element={<ComingSoon title="Settings" />} />
+          <Route path="settings" element={<SettingsPage />} />
         </Route>
 
         {/* Defaults */}
