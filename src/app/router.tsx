@@ -3,7 +3,6 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { AdminShell } from '@/components/layout/admin-shell'
 import { AuthShell } from '@/components/layout/auth-shell'
 import { PublicShell } from '@/components/layout/public-shell'
-import { ComingSoon } from '@/components/common/coming-soon'
 import { ForgotPasswordPage } from '@/features/auth/forgot-password-page'
 import { LoginPage } from '@/features/auth/login-page'
 import { NoAccessPage } from '@/features/auth/no-access-page'
@@ -13,6 +12,8 @@ import { MatchesPage } from '@/features/matches/matches-page'
 import { PlayersPage } from '@/features/players/players-page'
 import { HomePage } from '@/features/public/home-page'
 import { SettingsPage } from '@/features/settings/settings-page'
+import { TournamentDetailPage } from '@/features/tournaments/tournament-detail-page'
+import { TournamentsPage } from '@/features/tournaments/tournaments-page'
 import { TeamDetailPage } from '@/features/teams/team-detail-page'
 import { TeamsPage } from '@/features/teams/teams-page'
 
@@ -51,11 +52,12 @@ export function AppRouter() {
           <Route path="teams" element={<TeamsPage />} />
           <Route path="teams/:teamId" element={<TeamDetailPage />} />
           <Route path="players" element={<PlayersPage />} />
-          <Route
-            path="tournaments"
-            element={<ComingSoon title="Tournaments" />}
-          />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="tournaments" element={<TournamentsPage />} />
+          <Route
+            path="tournaments/:tournamentId"
+            element={<TournamentDetailPage />}
+          />
         </Route>
 
         {/* Defaults */}
