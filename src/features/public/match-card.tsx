@@ -2,6 +2,7 @@ import { CalendarDays, MapPin } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
+import { cn } from '@/lib/utils'
 import type { MatchSummary } from '@/services'
 import type { MatchStatus } from '@/types/domain'
 
@@ -30,7 +31,13 @@ function StatusBadge({ status }: { status: MatchStatus }) {
   }
 }
 
-export function MatchCard({ summary }: { summary: MatchSummary }) {
+export function MatchCard({
+  summary,
+  className,
+}: {
+  summary: MatchSummary
+  className?: string
+}) {
   const { match, teamA, teamB, scores } = summary
   const { status } = match
   const hasScores =
@@ -39,7 +46,7 @@ export function MatchCard({ summary }: { summary: MatchSummary }) {
     scores.length > 0
 
   return (
-    <Card className="h-full">
+    <Card className={cn('h-full', className)}>
       <CardContent className="flex h-full flex-col gap-3 p-5">
         <div className="flex items-start justify-between gap-2">
           <h3 className="text-body font-medium text-foreground">
