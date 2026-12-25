@@ -30,6 +30,7 @@ export function InningsScorecard({
   bowlingTeam: Team
 }) {
   const { team, state } = innings
+  const currentStrikerId = innings.currentStrikerId
   const battingHeading = `batting-${sectionLabel(team.name)}`
   const bowlingHeading = `bowling-${sectionLabel(bowlingTeam.name)}`
   const extrasHeading = `extras-${sectionLabel(team.name)}`
@@ -83,7 +84,11 @@ export function InningsScorecard({
                 <TableCell>
                   <span className="font-medium text-foreground">
                     {playerName(players, batter.playerId)}
-                    {batter.isStriker ? (
+                    {(
+                      currentStrikerId
+                        ? batter.playerId === currentStrikerId && !batter.out
+                        : batter.isStriker
+                    ) ? (
                       <span className="text-muted"> *</span>
                     ) : null}
                   </span>

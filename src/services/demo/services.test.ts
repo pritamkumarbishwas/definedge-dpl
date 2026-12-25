@@ -142,6 +142,69 @@ describe('scoring service', () => {
       ),
     ).rejects.toBeInstanceOf(ServiceError)
   })
+
+  it('rotates the strike when a single is recorded', async () => {
+    const before = await call(() => services.matches.get('match-m1'))
+    const chase = before.innings[1]
+    expect(chase.currentStrikerId).toBeTruthy()
+    expect(chase.currentNonStrikerId).toBeTruthy()
+
+    await call(() =>
+      services.scoring.recordBall({
+        inningsId: 'match-m1-innings-2',
+        runsOffBat: 1,
+      }),
+    )
+
+    const after = await call(() => services.matches.get('match-m1'))
+    expect(after.innings[1].currentStrikerId).toBe(chase.currentNonStrikerId)
+    expect(after.innings[1].currentNonStrikerId).toBe(chase.currentStrikerId)
+  })
+
+  it('sends a new batter in after a wicket', async () => {
+    const before = await call(() => services.matches.get('match-m1'))
+    const outStriker = before.innings[1].currentStrikerId
+    expect(outStriker).toBeTruthy()
+
+    await call(() =>
+      services.scoring.recordBall({
+        inningsId: 'match-m1-innings-2',
+        runsOffBat: 0,
+        isWicket: true,
+        wicketKind: 'bowled',
+      }),
+    )
+
+    const after = await call(() => services.matches.get('match-m1'))
+    const chase = after.innings[1]
+    expect(chase.state.wickets).toBe(5)
+    expect(
+      chase.state.batting.find((b) => b.playerId === outStriker)?.out,
+    ).toBe(true)
+    expect(chase.currentStrikerId).not.toBe(outStriker)
+  })
+
+  it('rotates the bowler at the end of the over', async () => {
+    const before = await call(() => services.matches.get('match-m1'))
+    const previousBowler = before.innings[1].currentBowlerId
+    expect(previousBowler).toBeTruthy()
+
+    // The chase is 2 legal balls into over 17; deliver the remaining 4 dots
+    // to end the over, then the first ball of over 18 rotates the bowler.
+    for (let i = 0; i < 5; i += 1) {
+      await call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-m1-innings-2',
+          runsOffBat: 0,
+        }),
+      )
+    }
+
+    const after = await call(() => services.matches.get('match-m1'))
+    const chase = after.innings[1]
+    expect(chase.state.overs).toBe('17.1')
+    expect(chase.currentBowlerId).not.toBe(previousBowler)
+  })
 })
 
 describe('auth service', () => {

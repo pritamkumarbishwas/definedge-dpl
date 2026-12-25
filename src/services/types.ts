@@ -103,6 +103,11 @@ export interface InningsWithState {
   innings: Innings
   team: Team
   state: InningsState
+  /** Batter at the crease now, after the last delivery's rotation. */
+  currentStrikerId?: string
+  currentNonStrikerId?: string
+  /** Bowler of the most recent delivery. */
+  currentBowlerId?: string
 }
 
 export interface MatchDetail {

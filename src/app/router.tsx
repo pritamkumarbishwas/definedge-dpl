@@ -8,8 +8,10 @@ import { ForgotPasswordPage } from '@/features/auth/forgot-password-page'
 import { LoginPage } from '@/features/auth/login-page'
 import { NoAccessPage } from '@/features/auth/no-access-page'
 import { DashboardPage } from '@/features/dashboard/dashboard-page'
-import { HomePage } from '@/features/public/home-page'
+import { MatchDetailPage } from '@/features/matches/match-detail-page'
+import { MatchesPage } from '@/features/matches/matches-page'
 import { PlayersPage } from '@/features/players/players-page'
+import { HomePage } from '@/features/public/home-page'
 import { SettingsPage } from '@/features/settings/settings-page'
 import { TeamDetailPage } from '@/features/teams/team-detail-page'
 import { TeamsPage } from '@/features/teams/teams-page'
@@ -44,7 +46,8 @@ export function AppRouter() {
           }
         >
           <Route index element={<DashboardPage />} />
-          <Route path="matches" element={<ComingSoon title="Matches" />} />
+          <Route path="matches" element={<MatchesPage />} />
+          <Route path="matches/:matchId" element={<MatchDetailPage />} />
           <Route path="teams" element={<TeamsPage />} />
           <Route path="teams/:teamId" element={<TeamDetailPage />} />
           <Route path="players" element={<PlayersPage />} />

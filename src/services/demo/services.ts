@@ -29,6 +29,7 @@ import {
   type TournamentDetail,
   type TournamentStanding,
 } from '../types'
+import { computeCurrentBatters, computeNextBallContext } from './progression'
 import { readJson, removeKey, simulate, store, writeJson } from './store'
 
 const SESSION_KEY = 'crickethub.demo.session.v1'
@@ -300,11 +301,23 @@ function toDetail(match: Match): MatchDetail {
     innings: data.innings
       .filter((innings) => innings.matchId === match.id)
       .sort((a, b) => a.battingOrder - b.battingOrder)
-      .map((innings) => ({
-        innings,
-        team: requireTeam(innings.teamId),
-        state: reduceInnings(innings.id),
-      })),
+      .map((innings) => {
+        const activeEvents = inningsEvents(innings.id).filter(
+          (event) => !event.isVoided,
+        )
+        const current = computeCurrentBatters(
+          activeEvents,
+          startingXI(match.id, innings.teamId),
+        )
+        return {
+          innings,
+          team: requireTeam(innings.teamId),
+          state: reduceInnings(innings.id),
+          currentStrikerId: current?.strikerId,
+          currentNonStrikerId: current?.nonStrikerId,
+          currentBowlerId: activeEvents[activeEvents.length - 1]?.bowlerId,
+        }
+      }),
     events: data.matchEvents
       .filter((event) => event.matchId === match.id)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
@@ -415,39 +428,26 @@ function createScoring(): ScoringApi {
           )
         }
 
-        const events = inningsEvents(input.inningsId)
-        const last = events[events.length - 1]
-
-        const isLegalDelivery =
-          input.extraType !== 'wide' && input.extraType !== 'no-ball'
-
-        let over = state.currentOverNumber || 1
-        const legalInCurrentOver = events.filter(
-          (event) =>
-            event.over === over &&
-            event.extraType !== 'wide' &&
-            event.extraType !== 'no-ball',
-        ).length
-        if (legalInCurrentOver >= 6) over += 1
-        const ballInOver = Math.max(
-          1,
-          legalInCurrentOver + (isLegalDelivery ? 1 : 0),
+        const activeEvents = inningsEvents(input.inningsId).filter(
+          (event) => !event.isVoided,
         )
-
         const battingIds = startingXI(match.id, innings.teamId)
         const bowlingIds = startingXI(
           match.id,
           opposingTeamId(match, innings.teamId),
         )
+        const maxBallsPerBowler = match.oversLimit
+          ? Math.ceil(match.oversLimit / 5) * 6
+          : Number.POSITIVE_INFINITY
 
-        const strikerId = state.strikerId ?? battingIds[0]
-        const nonStrikerId =
-          state.nonStrikerId ??
-          battingIds.find((id) => id !== strikerId) ??
-          battingIds[1]
-        const bowlerId = last?.bowlerId ?? bowlingIds[0]
-
-        if (!strikerId || !nonStrikerId || !bowlerId) {
+        const context = computeNextBallContext({
+          activeEvents,
+          battingIds,
+          bowlingIds,
+          maxBallsPerBowler,
+          extraType: input.extraType,
+        })
+        if (!context) {
           throw new ServiceError(
             'No playing XI declared for this match — set the line-ups first.',
             'validation',
@@ -458,11 +458,11 @@ function createScoring(): ScoringApi {
         const event: BallEvent = {
           id: nextEventId(),
           inningsId: input.inningsId,
-          over,
-          ballInOver,
-          strikerId,
-          nonStrikerId,
-          bowlerId,
+          over: context.over,
+          ballInOver: context.ballInOver,
+          strikerId: context.strikerId,
+          nonStrikerId: context.nonStrikerId,
+          bowlerId: context.bowlerId,
           runsOffBat: input.runsOffBat,
           extraType: input.extraType,
           extraRuns,
@@ -470,9 +470,9 @@ function createScoring(): ScoringApi {
           isWicket: input.isWicket ?? false,
           wicketKind: input.wicketKind,
           dismissedPlayerId: input.isWicket
-            ? (input.dismissedPlayerId ?? strikerId)
+            ? (input.dismissedPlayerId ?? context.strikerId)
             : undefined,
-          isFreeHit: false,
+          isFreeHit: context.isFreeHit,
           isVoided: false,
           recordedAt: new Date().toISOString(),
           recordedByUserId: input.recordedByUserId,

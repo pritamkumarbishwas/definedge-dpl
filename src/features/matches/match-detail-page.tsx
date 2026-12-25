@@ -16,6 +16,7 @@ import { getServices } from '@/services'
 import type { MatchEventType, MatchStatus } from '@/types/domain'
 
 import { InningsScorecard } from './innings-scorecard'
+import { ScoringPanel } from './scoring-panel'
 
 function formatMatchDate(iso: string): string {
   return new Intl.DateTimeFormat(undefined, {
@@ -214,6 +215,14 @@ export function MatchDetailPage() {
               description="The scorecard and live scoring will appear here once the first innings begins."
             />
           )}
+
+          {detail.match.status === 'live' && selectedInnings ? (
+            <ScoringPanel
+              matchId={detail.match.id}
+              innings={selectedInnings}
+              players={detail.players}
+            />
+          ) : null}
 
           {innings.length > 0 && selectedInnings ? (
             <section
