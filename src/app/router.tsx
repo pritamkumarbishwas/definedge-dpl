@@ -2,11 +2,13 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 
 import { AdminShell } from '@/components/layout/admin-shell'
 import { AuthShell } from '@/components/layout/auth-shell'
+import { PublicShell } from '@/components/layout/public-shell'
 import { ComingSoon } from '@/components/common/coming-soon'
 import { ForgotPasswordPage } from '@/features/auth/forgot-password-page'
 import { LoginPage } from '@/features/auth/login-page'
 import { NoAccessPage } from '@/features/auth/no-access-page'
 import { DashboardPage } from '@/features/dashboard/dashboard-page'
+import { HomePage } from '@/features/public/home-page'
 
 import { RequireAuth } from './guards'
 
@@ -14,6 +16,11 @@ export function AppRouter() {
   return (
     <BrowserRouter>
       <Routes>
+        {/* Public site */}
+        <Route element={<PublicShell />}>
+          <Route index element={<HomePage />} />
+        </Route>
+
         {/* Public auth area */}
         <Route element={<AuthShell />}>
           <Route path="/login" element={<LoginPage />} />
@@ -44,8 +51,7 @@ export function AppRouter() {
         </Route>
 
         {/* Defaults */}
-        <Route path="/" element={<Navigate to="/app" replace />} />
-        <Route path="*" element={<Navigate to="/app" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   )
