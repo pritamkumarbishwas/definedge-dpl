@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { Badge } from '@/components/ui/badge'
-import { Card, CardContent } from '@/components/ui/card'
+import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Stat } from '@/components/ui/stat'
 import { useAuth } from '@/features/auth/auth-context'
-import { getServices } from '@/services'
+import { MatchCard } from '@/features/public/match-card'
+import { getServices, type MatchSummary } from '@/services'
 
 export function DashboardPage() {
   const { session } = useAuth()
@@ -19,13 +21,19 @@ export function DashboardPage() {
     queryFn: () => getServices().matches.list(),
   })
 
-  const liveMatches = (matches ?? []).filter(
-    (entry) => entry.match.status === 'live',
-  )
+  const all = matches ?? []
+  const live = all.filter((entry) => entry.match.status === 'live')
+  const upcoming = all
+    .filter((entry) => entry.match.status === 'upcoming')
+    .sort((a, b) => a.match.startsAt.localeCompare(b.match.startsAt))
+  const results = all
+    .filter((entry) => entry.match.status === 'completed')
+    .sort((a, b) => b.match.startsAt.localeCompare(a.match.startsAt))
+
   const firstName = session?.user.name.split(' ')[0] ?? 'there'
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-7">
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-8">
       <header>
         <h1 className="text-title font-semibold text-foreground">
           Welcome back, {firstName}
@@ -35,76 +43,124 @@ export function DashboardPage() {
         </p>
       </header>
 
-      <section aria-labelledby="live-heading" className="flex flex-col gap-3">
-        <div className="flex items-center gap-2">
-          <h2
-            id="live-heading"
-            className="text-section-title font-semibold text-foreground"
+      {isPending ? (
+        <DashboardSkeleton />
+      ) : error ? (
+        <ErrorState
+          message={
+            error instanceof Error ? error.message : 'Could not load matches.'
+          }
+          onRetry={() => refetch()}
+        />
+      ) : (
+        <>
+          <section
+            aria-label="Club overview"
+            className="grid gap-3 sm:grid-cols-3"
           >
-            Live now
-          </h2>
-          {liveMatches.length > 0 ? (
-            <Badge variant="live">{liveMatches.length}</Badge>
-          ) : null}
-        </div>
+            <Stat label="Live" value={live.length} hint="In play now" />
+            <Stat
+              label="Upcoming"
+              value={upcoming.length}
+              hint="Scheduled fixtures"
+            />
+            <Stat
+              label="Completed"
+              value={results.length}
+              hint="Finished matches"
+            />
+          </section>
 
-        {isPending ? (
-          <div className="grid gap-3 md:grid-cols-2">
-            <Skeleton className="h-32 w-full" />
-            <Skeleton className="h-32 w-full" />
-          </div>
-        ) : error ? (
-          <ErrorState
-            message={
-              error instanceof Error ? error.message : 'Could not load matches.'
-            }
-            onRetry={() => refetch()}
+          <DashboardMatchSection
+            title="Live now"
+            matches={live}
+            liveBadge
+            emptyTitle="No matches are live"
+            emptyDescription="Live scores appear here as soon as play begins."
           />
-        ) : liveMatches.length === 0 ? (
-          <Card>
-            <CardContent className="p-6 text-body text-muted">
-              No matches are live right now.
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="grid gap-3 md:grid-cols-2">
-            {liveMatches.map(({ match, teamA, teamB, scores }) => (
-              <Card key={match.id}>
-                <CardContent className="flex flex-col gap-3 p-5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-body font-medium text-foreground">
-                      {teamA.name} vs {teamB.name}
-                    </span>
-                    <Badge variant="live">LIVE</Badge>
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    {(scores ?? []).map((score) => {
-                      const team = score.teamId === teamA.id ? teamA : teamB
-                      return (
-                        <div
-                          key={score.inningsId}
-                          className="flex items-center justify-between gap-2"
-                        >
-                          <span className="text-caption text-muted">
-                            {team.name}
-                          </span>
-                          <span className="text-body font-semibold tabular-nums text-foreground">
-                            {score.runs}/{score.wickets}{' '}
-                            <span className="text-caption font-normal text-muted">
-                              ({score.overs})
-                            </span>
-                          </span>
-                        </div>
-                      )
-                    })}
-                  </div>
-                  <p className="text-caption text-muted">{match.venue}</p>
-                </CardContent>
-              </Card>
-            ))}
+          <DashboardMatchSection
+            title="Upcoming fixtures"
+            matches={upcoming}
+            emptyTitle="No upcoming fixtures"
+            emptyDescription="Scheduled fixtures will show up here."
+          />
+          <DashboardMatchSection
+            title="Recent results"
+            matches={results}
+            emptyTitle="No recent results"
+            emptyDescription="Completed match scores will appear here."
+          />
+        </>
+      )}
+    </div>
+  )
+}
+
+function DashboardMatchSection({
+  title,
+  matches,
+  liveBadge = false,
+  emptyTitle,
+  emptyDescription,
+}: {
+  title: string
+  matches: MatchSummary[]
+  liveBadge?: boolean
+  emptyTitle: string
+  emptyDescription?: string
+}) {
+  const headingId = `dashboard-${title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')}`
+
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <h2
+          id={headingId}
+          className="text-section-title font-semibold text-foreground"
+        >
+          {title}
+        </h2>
+        {liveBadge && matches.length > 0 ? (
+          <Badge variant="live">{matches.length}</Badge>
+        ) : null}
+      </div>
+
+      {matches.length === 0 ? (
+        <EmptyState title={emptyTitle} description={emptyDescription} />
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {matches.map((summary) => (
+            <MatchCard key={summary.match.id} summary={summary} />
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function DashboardSkeleton() {
+  return (
+    <div
+      className="flex flex-col gap-8"
+      aria-busy="true"
+      aria-label="Loading dashboard"
+    >
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Skeleton className="h-28" />
+        <Skeleton className="h-28" />
+        <Skeleton className="h-28" />
+      </div>
+      {[0, 1].map((section) => (
+        <div key={section} className="flex flex-col gap-3">
+          <Skeleton className="h-5 w-40" />
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Skeleton className="h-40 w-full" />
+            <Skeleton className="h-40 w-full" />
           </div>
-        )}
-      </section>
+        </div>
+      ))}
     </div>
   )
 }
