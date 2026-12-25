@@ -18,7 +18,7 @@ import { TournamentsPage } from '@/features/tournaments/tournaments-page'
 import { TeamDetailPage } from '@/features/teams/team-detail-page'
 import { TeamsPage } from '@/features/teams/teams-page'
 
-import { RequireAuth } from './guards'
+import { RedirectIfAuthed, RequireAuth } from './guards'
 
 export function AppRouter() {
   return (
@@ -30,7 +30,13 @@ export function AppRouter() {
         </Route>
 
         {/* Public auth area */}
-        <Route element={<AuthShell />}>
+        <Route
+          element={
+            <RedirectIfAuthed>
+              <AuthShell />
+            </RedirectIfAuthed>
+          }
+        >
           <Route path="/login" element={<LoginPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
           <Route path="/sign-in" element={<Navigate to="/login" replace />} />
