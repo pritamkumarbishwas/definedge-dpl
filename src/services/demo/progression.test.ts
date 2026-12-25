@@ -139,6 +139,45 @@ describe('computeCurrentBatters', () => {
     })
   })
 
+  it('replaces the non-striker when a run out dismisses him', () => {
+    const current = computeCurrentBatters(
+      [
+        ball({
+          over: 1,
+          ballInOver: 1,
+          strikerId: 'b1',
+          nonStrikerId: 'b2',
+          bowlerId: 'x1',
+          isWicket: true,
+          wicketKind: 'run-out',
+          dismissedPlayerId: 'b2',
+        }),
+      ],
+      battingIds,
+    )
+    expect(current).toEqual({ strikerId: 'b1', nonStrikerId: 'b3' })
+  })
+
+  it('puts the new batter on strike when a run out ends the over', () => {
+    const events = [1, 2, 3, 4, 5].map((n) => dotBall(1, n, 'b1', 'b2', 'x1'))
+    events.push(
+      ball({
+        over: 1,
+        ballInOver: 6,
+        strikerId: 'b1',
+        nonStrikerId: 'b2',
+        bowlerId: 'x1',
+        isWicket: true,
+        wicketKind: 'run-out',
+        dismissedPlayerId: 'b2',
+      }),
+    )
+    expect(computeCurrentBatters(events, battingIds)).toEqual({
+      strikerId: 'b3',
+      nonStrikerId: 'b1',
+    })
+  })
+
   it('does not advance the batters on a wide', () => {
     const current = computeCurrentBatters(
       [

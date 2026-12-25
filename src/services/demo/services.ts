@@ -35,7 +35,6 @@ import { computeCurrentBatters, computeNextBallContext } from './progression'
 import { readJson, removeKey, simulate, store, writeJson } from './store'
 
 const SESSION_KEY = 'crickethub.demo.session.v1'
-const SETTINGS_KEY = 'crickethub.demo.settings.v1'
 const DEMO_PASSWORD = 'demo1234'
 const DEFAULT_ADMIN_ID = 'user-priya'
 
@@ -493,9 +492,33 @@ function createScoring(): ScoringApi {
         if (!match)
           throw new ServiceError('Match not found for innings', 'not-found')
 
+        if (match.status !== 'live') {
+          throw new ServiceError(
+            `Only live matches can be scored — this match is ${match.status}.`,
+            'validation',
+          )
+        }
+
         if (input.extraType === 'wide' && input.runsOffBat !== 0) {
           throw new ServiceError(
             'A wide cannot score off the bat — runs on a wide are extras.',
+            'validation',
+          )
+        }
+
+        if (!Number.isInteger(input.runsOffBat) || input.runsOffBat < 0) {
+          throw new ServiceError(
+            'Runs off the bat must be a non-negative whole number.',
+            'validation',
+          )
+        }
+
+        if (
+          input.extraRuns != null &&
+          (!Number.isInteger(input.extraRuns) || input.extraRuns < 0)
+        ) {
+          throw new ServiceError(
+            'Extra runs must be a non-negative whole number.',
             'validation',
           )
         }
@@ -530,6 +553,17 @@ function createScoring(): ScoringApi {
         if (!context) {
           throw new ServiceError(
             'No playing XI declared for this match — set the line-ups first.',
+            'validation',
+          )
+        }
+
+        if (
+          context.isFreeHit &&
+          input.isWicket &&
+          (input.wicketKind ?? 'bowled') !== 'run-out'
+        ) {
+          throw new ServiceError(
+            'On a free hit the batter can only be run out.',
             'validation',
           )
         }
@@ -619,25 +653,13 @@ function createTournaments(): TournamentsApi {
 // ---------------------------------------------------------------------------
 
 function currentSettings(): AppSettings {
-  const stored = readJson<Partial<AppSettings>>(SETTINGS_KEY, {})
-  return {
-    theme: stored.theme ?? 'system',
-    devControls: devControls.get(),
-  }
+  return { devControls: devControls.get() }
 }
 
 function createSettings(): SettingsApi {
   return {
     async get() {
       return simulate(() => currentSettings())
-    },
-    async update(patch) {
-      return simulate(() => {
-        const stored = readJson<Partial<AppSettings>>(SETTINGS_KEY, {})
-        const next = { ...stored, ...patch }
-        writeJson(SETTINGS_KEY, next)
-        return currentSettings()
-      })
     },
     async setDevControls(patch) {
       return simulate(() => {

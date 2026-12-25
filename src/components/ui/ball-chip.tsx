@@ -11,8 +11,9 @@ function chipClasses(result: string): string {
 
   if (r === 'w') return 'bg-danger text-danger-foreground'
   if (r === '4' || r === '6') return 'bg-primary text-primary-foreground'
-  // Extras: wide ("wd"), no-ball ("nb"), byes ("2b"), leg-byes ("1lb").
-  if (r === 'wd' || r.endsWith('b')) return 'bg-extras text-extras-foreground'
+  // Extras: wide ("wd"), no-ball ("nb"), byes ("2b"), leg-byes ("1lb"),
+  // penalty runs ("2p").
+  if (/^(\d+lb?|\d+p|wd|nb)$/.test(r)) return 'bg-extras text-extras-foreground'
   return 'bg-divider text-muted'
 }
 

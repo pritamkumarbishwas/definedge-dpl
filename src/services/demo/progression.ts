@@ -51,7 +51,11 @@ export function computeCurrentBatters(
     if (event.isWicket) {
       const nextBatsman = battingIds[nextBatsmanIndex]
       if (nextBatsman) {
-        striker = nextBatsman
+        if (event.dismissedPlayerId === nonStriker) {
+          nonStriker = nextBatsman
+        } else {
+          striker = nextBatsman
+        }
         nextBatsmanIndex += 1
       }
       if (overEnded) {

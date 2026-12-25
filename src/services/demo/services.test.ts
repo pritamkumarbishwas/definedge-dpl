@@ -235,6 +235,90 @@ describe('scoring service', () => {
     expect(chase.currentStrikerId).not.toBe(outStriker)
   })
 
+  it('sends in the right batter when the non-striker is run out', async () => {
+    const before = await call(() => services.matches.get('match-m1'))
+    const chase = before.innings[1]
+    const striker = chase.currentStrikerId
+    const nonStriker = chase.currentNonStrikerId
+    expect(striker).toBeTruthy()
+    expect(nonStriker).toBeTruthy()
+
+    await call(() =>
+      services.scoring.recordBall({
+        inningsId: 'match-m1-innings-2',
+        runsOffBat: 0,
+        isWicket: true,
+        wicketKind: 'run-out',
+        dismissedPlayerId: nonStriker,
+      }),
+    )
+
+    const after = await call(() => services.matches.get('match-m1'))
+    const updated = after.innings[1]
+    expect(
+      updated.state.batting.find((b) => b.playerId === nonStriker)?.out,
+    ).toBe(true)
+    expect(updated.currentStrikerId).toBe(striker)
+    expect(updated.currentNonStrikerId).not.toBe(striker)
+    expect(updated.currentNonStrikerId).not.toBe(nonStriker)
+  })
+
+  it('refuses to score a match that is not live', async () => {
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-c2-innings-1',
+          runsOffBat: 1,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('rejects a negative runs-off-bat value', async () => {
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-m1-innings-2',
+          runsOffBat: -1,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('rejects a fractional extra-runs value', async () => {
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-m1-innings-2',
+          runsOffBat: 0,
+          extraType: 'bye',
+          extraRuns: 1.5,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('rejects a non-run-out dismissal on a free hit', async () => {
+    await call(() =>
+      services.scoring.recordBall({
+        inningsId: 'match-m1-innings-2',
+        runsOffBat: 0,
+        extraType: 'no-ball',
+      }),
+    )
+
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-m1-innings-2',
+          runsOffBat: 0,
+          isWicket: true,
+          wicketKind: 'bowled',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
   it('rotates the bowler at the end of the over', async () => {
     const before = await call(() => services.matches.get('match-m1'))
     const previousBowler = before.innings[1].currentBowlerId

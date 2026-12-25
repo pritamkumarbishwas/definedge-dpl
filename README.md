@@ -73,7 +73,7 @@ scoring panel), `teams` (+ `:teamId`), `players` (+ `:playerId`),
 
 ## Testing
 
-53 unit tests across four suites (Vitest + Testing Library):
+70 unit tests across four suites (Vitest + Testing Library):
 
 - `engine/reduce.test.ts` — the innings reducer and chase metrics
 - `data/seed.test.ts` — seed invariants (counts, minors private, standings)

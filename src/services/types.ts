@@ -221,8 +221,6 @@ export interface TournamentsApi {
 // Settings
 // ---------------------------------------------------------------------------
 
-export type ThemePreference = 'light' | 'dark' | 'system'
-
 export interface DevControlState {
   /** Fail ~30% of calls to exercise error states. */
   simulateErrors: boolean
@@ -231,13 +229,11 @@ export interface DevControlState {
 }
 
 export interface AppSettings {
-  theme: ThemePreference
   devControls: DevControlState
 }
 
 export interface SettingsApi {
   get(): Promise<AppSettings>
-  update(patch: Partial<Omit<AppSettings, 'devControls'>>): Promise<AppSettings>
   setDevControls(patch: Partial<DevControlState>): Promise<AppSettings>
   /** Wipe persisted demo data and reseed from scratch. */
   resetDemoData(): Promise<void>
