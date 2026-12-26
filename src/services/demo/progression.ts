@@ -74,6 +74,10 @@ function mergeTimeline(
  * Retire rule (demo): a retired batter is replaced by the next batter in
  * order; if the retirement is marked as returning, the batter re-enters at the
  * next wicket in place of the dismissed batter.
+ *
+ * Wicket rule: a delivery's `nextBatterId`, when it names a batter from the
+ * XI who is available, walks out in place of the dismissed batter; otherwise
+ * the retire queue is used first, then plain batting order.
  */
 export function computeCurrentBatters(
   activeEvents: BallEvent[],
@@ -90,6 +94,10 @@ export function computeCurrentBatters(
   let nextBatsmanIndex = 2
   /** Batters who retired hurt and are willing to bat again. */
   const awaitingReturn: string[] = []
+  /** Batters already given out during the replay. */
+  const outIds = new Set<string>()
+  /** Batters retired hurt without returning — unavailable to bat again. */
+  const retiredOutIds = new Set<string>()
 
   // Running count of over-consuming deliveries per over, so the last counted
   // delivery of an over is recognised as the over-ending one.
@@ -115,12 +123,15 @@ export function computeCurrentBatters(
       }
       if (action.payload?.returns !== false) {
         awaitingReturn.push(playerId)
+      } else {
+        retiredOutIds.add(playerId)
       }
       return
     }
     if (action.type === 'retire-return') {
       // The batter re-enters at the next wicket (handled below); idempotent
       // for batters who retired marked as returning.
+      retiredOutIds.delete(playerId)
       if (!awaitingReturn.includes(playerId)) {
         awaitingReturn.push(playerId)
       }
@@ -140,14 +151,31 @@ export function computeCurrentBatters(
     const overEnded = consumes && countedInOver.get(event.over) === ballsPerOver
 
     if (event.isWicket) {
+      outIds.add(event.dismissedPlayerId ?? event.strikerId)
       let replacement: string | undefined
-      if (awaitingReturn.length > 0) {
+      const requested = event.nextBatterId
+      if (
+        requested &&
+        battingIds.includes(requested) &&
+        !outIds.has(requested) &&
+        !retiredOutIds.has(requested) &&
+        requested !== striker &&
+        requested !== nonStriker
+      ) {
+        replacement = requested
+        const requestedIndex = battingIds.indexOf(requested)
+        if (requestedIndex >= nextBatsmanIndex) {
+          nextBatsmanIndex = requestedIndex + 1
+        }
+      } else if (awaitingReturn.length > 0) {
         replacement = awaitingReturn.shift()
       } else {
         replacement = battingIds[nextBatsmanIndex]
         if (replacement) nextBatsmanIndex += 1
       }
       if (replacement) {
+        const queueIndex = awaitingReturn.indexOf(replacement)
+        if (queueIndex >= 0) awaitingReturn.splice(queueIndex, 1)
         if (event.dismissedPlayerId === nonStriker) {
           nonStriker = replacement
         } else {

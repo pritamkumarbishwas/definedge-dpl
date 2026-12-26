@@ -107,6 +107,16 @@ function canCancelMatch(entry: MatchListItem): boolean {
   )
 }
 
+/** Mirrors the update service: finished matches cannot be edited. */
+function canEditMatch(entry: MatchListItem): boolean {
+  return (
+    !entry.match.isArchived &&
+    entry.match.status !== 'completed' &&
+    entry.match.status !== 'abandoned' &&
+    entry.match.status !== 'cancelled'
+  )
+}
+
 export function MatchesPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -857,6 +867,16 @@ export function MatchesPage() {
                   label: 'View match',
                   onSelect: () => navigate(`/app/matches/${entry.match.id}`),
                 },
+                ...(canEditMatch(entry)
+                  ? [
+                      {
+                        id: 'edit',
+                        label: 'Edit',
+                        onSelect: () =>
+                          navigate(`/app/matches/${entry.match.id}/edit`),
+                      },
+                    ]
+                  : []),
                 ...(entry.match.isArchived
                   ? []
                   : [

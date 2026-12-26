@@ -82,6 +82,13 @@ export function ScoringConsolePage() {
   const [fielderId, setFielderId] = useState('')
   const [commentary, setCommentary] = useState('')
   const [bowlerOverride, setBowlerOverride] = useState<string | null>(null)
+  const [nextBatterId, setNextBatterId] = useState('')
+  const [overEnd, setOverEnd] = useState<{
+    over: number
+    runs: number
+    wickets: number
+  } | null>(null)
+  const [overBowlerId, setOverBowlerId] = useState('')
 
   const [voidTarget, setVoidTarget] = useState<BallRow | null>(null)
   const [voidReason, setVoidReason] = useState('')
@@ -184,6 +191,7 @@ export function ScoringConsolePage() {
     setWicketKind('bowled')
     setDismissedId('')
     setFielderId('')
+    setNextBatterId('')
     setCommentary('')
     setBowlerOverride(null)
   }
@@ -206,13 +214,31 @@ export function ScoringConsolePage() {
           isWicket && FIELDER_KINDS.has(wicketKind)
             ? fielderId || undefined
             : undefined,
+        nextBatterId: isWicket && nextBatterId ? nextBatterId : undefined,
         commentary: commentary.trim() || undefined,
         recordedByUserId: session?.user.id,
       }),
     onSuccess: (next) => {
+      const previousOver = ctx?.nextBall?.over ?? 0
       applyContext(next)
       resetBallForm()
       toast({ title: 'Ball recorded', variant: 'success' })
+      const finishedOver = next.overs.find(
+        (entry) => entry.over === previousOver,
+      )
+      if (
+        !next.state.isComplete &&
+        next.nextBall &&
+        next.nextBall.over > previousOver &&
+        finishedOver
+      ) {
+        setOverBowlerId(next.nextBall.bowlerId)
+        setOverEnd({
+          over: previousOver,
+          runs: finishedOver.runs,
+          wickets: finishedOver.wickets,
+        })
+      }
     },
     onError: toastError('Could not record ball'),
   })
@@ -870,6 +896,19 @@ export function ScoringConsolePage() {
                         disabled={busy}
                       />
                     ) : null}
+                    <Select
+                      label="Next batter"
+                      value={nextBatterId}
+                      onValueChange={(value) => setNextBatterId(value)}
+                      options={[
+                        { value: '', label: 'Auto (batting order)' },
+                        ...(ctx.nextBatterOptions ?? []).map((playerId) => ({
+                          value: playerId,
+                          label: playerName(playerId),
+                        })),
+                      ]}
+                      disabled={busy}
+                    />
                   </div>
                 ) : null}
               </div>
@@ -1144,6 +1183,83 @@ export function ScoringConsolePage() {
                     onClick={() => editBallMutation.mutate()}
                   >
                     Save correction
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          ) : null}
+
+          {overEnd ? (
+            <Dialog
+              open
+              onOpenChange={(open) => {
+                if (!open) setOverEnd(null)
+              }}
+            >
+              <DialogContent className="max-w-md">
+                <DialogHeader>
+                  <DialogTitle>End of over {overEnd.over}</DialogTitle>
+                  <DialogDescription>
+                    Over {overEnd.over} finished with {overEnd.runs} run
+                    {overEnd.runs === 1 ? '' : 's'}
+                    {overEnd.wickets > 0
+                      ? ` and ${overEnd.wickets} wicket${overEnd.wickets === 1 ? '' : 's'}`
+                      : ''}
+                    . Confirm the bowler for over {overEnd.over + 1}.
+                  </DialogDescription>
+                </DialogHeader>
+                <div
+                  className="mt-4 flex flex-col gap-2"
+                  role="radiogroup"
+                  aria-label="Next bowler"
+                >
+                  {(ctx?.bowlerOptions ?? []).map((option) => {
+                    const selected = overBowlerId === option.playerId
+                    return (
+                      <button
+                        key={option.playerId}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={!option.eligible}
+                        onClick={() => setOverBowlerId(option.playerId)}
+                        className={cn(
+                          'flex flex-wrap items-center justify-between gap-2 rounded-control border px-4 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+                          selected
+                            ? 'border-primary bg-primary-tint'
+                            : 'border-border bg-surface hover:bg-divider',
+                          !option.eligible && 'opacity-60',
+                        )}
+                      >
+                        <span className="text-body font-medium text-foreground">
+                          {playerName(option.playerId)}
+                        </span>
+                        <span className="text-caption tabular-nums text-muted">
+                          {option.eligible
+                            ? `${option.figures.overs} ov · ${option.figures.runs}-${option.figures.wickets} · eco ${option.figures.economy.toFixed(2)}`
+                            : (option.reason ?? 'Unavailable')}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <DialogFooter>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setBowlerOverride(null)
+                      setOverEnd(null)
+                    }}
+                  >
+                    Keep auto pick
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setBowlerOverride(overBowlerId)
+                      setOverEnd(null)
+                    }}
+                  >
+                    Start over {overEnd.over + 1}
                   </Button>
                 </DialogFooter>
               </DialogContent>

@@ -495,6 +495,120 @@ describe('scoring service', () => {
     expect(after.nextBall!.nonStrikerId).not.toBe(nonStriker)
   })
 
+  it('honours an explicit next batter on a wicket', async () => {
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const outStriker = before.nextBall!.strikerId
+    const chosen = before.nextBatterOptions[0]
+    expect(chosen).toBeTruthy()
+
+    await recordNextBall(services, 'match-m1', {
+      runsOffBat: 0,
+      isWicket: true,
+      wicketKind: 'bowled',
+      nextBatterId: chosen,
+    })
+
+    const after = await call(() => services.scoring.getContext('match-m1'))
+    expect(after.nextBall!.strikerId).toBe(chosen)
+    expect(
+      after.state.batting.find((b) => b.playerId === outStriker)?.out,
+    ).toBe(true)
+  })
+
+  it('rejects a next-batter choice on a non-wicket delivery', async () => {
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          matchId: 'match-m1',
+          bowlerId: ctx.nextBall!.bowlerId,
+          runsOffBat: 1,
+          nextBatterId: ctx.nextBatterOptions[0],
+        }),
+      ),
+    ).rejects.toThrow(/Only a wicket delivery can name the next batter/)
+  })
+
+  it('rejects a next batter outside the batting XI', async () => {
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+    const opposition = ctx.bowlerOptions[0].playerId
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          matchId: 'match-m1',
+          bowlerId: ctx.nextBall!.bowlerId,
+          runsOffBat: 0,
+          isWicket: true,
+          wicketKind: 'bowled',
+          nextBatterId: opposition,
+        }),
+      ),
+    ).rejects.toThrow(/must be in the batting XI/)
+  })
+
+  it('rejects an already-dismissed next batter', async () => {
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const outStriker = before.nextBall!.strikerId
+    expect(outStriker).toBeTruthy()
+    await recordNextBall(services, 'match-m1', {
+      runsOffBat: 0,
+      isWicket: true,
+      wicketKind: 'bowled',
+    })
+
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          matchId: 'match-m1',
+          bowlerId: ctx.nextBall!.bowlerId,
+          runsOffBat: 0,
+          isWicket: true,
+          wicketKind: 'bowled',
+          nextBatterId: outStriker,
+        }),
+      ),
+    ).rejects.toThrow(/already been dismissed/)
+  })
+
+  it('rejects a next batter already at the crease', async () => {
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+    const striker = ctx.nextBall!.strikerId
+    if (!striker) throw new Error('Expected a striker in the live context')
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          matchId: 'match-m1',
+          bowlerId: ctx.nextBall!.bowlerId,
+          runsOffBat: 0,
+          isWicket: true,
+          wicketKind: 'bowled',
+          nextBatterId: striker,
+        }),
+      ),
+    ).rejects.toThrow(/already at the crease/)
+  })
+
+  it('lists only available next-batter options', async () => {
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const atCrease = [before.nextBall?.strikerId, before.nextBall?.nonStrikerId]
+    for (const id of atCrease) {
+      if (id) expect(before.nextBatterOptions).not.toContain(id)
+    }
+
+    const outStriker = before.nextBall!.strikerId
+    await recordNextBall(services, 'match-m1', {
+      runsOffBat: 0,
+      isWicket: true,
+      wicketKind: 'bowled',
+    })
+
+    const after = await call(() => services.scoring.getContext('match-m1'))
+    if (outStriker) {
+      expect(after.nextBatterOptions).not.toContain(outStriker)
+    }
+  })
+
   it('rejects a negative runs-off-bat value', async () => {
     const ctx = await call(() => services.scoring.getContext('match-m1'))
     await expect(
@@ -1138,6 +1252,86 @@ describe('matches CRUD and lifecycle', () => {
           notification.entityId === 'match-d1',
       ),
     ).toBe(true)
+  })
+
+  it('records the toss in the draft and applies it on finalise', async () => {
+    const xis: MatchDraftInput['xis'] = []
+    for (const teamId of ['team-falcons', 'team-titans']) {
+      const squad = await call(() => services.players.listByTeam(teamId))
+      xis.push({
+        teamId,
+        xi: squad.slice(0, 11).map((player) => ({ playerId: player.id })),
+      })
+    }
+    const match = await call(() =>
+      services.matches.create(
+        draftInput('venue-greenfield', {
+          tossWinnerTeamId: 'team-titans',
+          tossDecision: 'bowl',
+          xis,
+        }),
+      ),
+    )
+    expect(match.tossWinnerTeamId).toBe('team-titans')
+    expect(match.tossDecision).toBe('bowl')
+    expect(match.status).toBe('scheduled')
+
+    const finalized = await call(() => services.matches.finalize(match.id))
+    expect(finalized.status).toBe('toss-done')
+
+    const detail = await call(() => services.matches.get(match.id))
+    expect(
+      detail.events.some((event) =>
+        /won the toss and elected to bowl/.test(event.message),
+      ),
+    ).toBe(true)
+    expect(detail.audit.some((entry) => entry.kind === 'toss-recorded')).toBe(
+      true,
+    )
+  })
+
+  it('rejects a toss winner outside the fixture', async () => {
+    await expect(
+      call(() =>
+        services.matches.create(
+          draftInput('venue-greenfield', {
+            tossWinnerTeamId: 'team-rovers',
+            tossDecision: 'bat',
+          }),
+        ),
+      ),
+    ).rejects.toThrow(/The toss winner must be one of the two teams/)
+  })
+
+  it('rejects an unknown toss decision', async () => {
+    await expect(
+      call(() =>
+        services.matches.create(
+          draftInput('venue-greenfield', {
+            tossWinnerTeamId: 'team-falcons',
+            tossDecision: 'field' as never,
+          }),
+        ),
+      ),
+    ).rejects.toThrow(/The toss decision must be bat or bowl/)
+  })
+
+  it('updates the toss on a draft', async () => {
+    const match = await call(() =>
+      services.matches.create(draftInput('venue-greenfield')),
+    )
+    const updated = await call(() =>
+      services.matches.update(match.id, {
+        tossWinnerTeamId: 'team-falcons',
+        tossDecision: 'bat',
+      }),
+    )
+    expect(updated.tossWinnerTeamId).toBe('team-falcons')
+    expect(updated.tossDecision).toBe('bat')
+
+    const detail = await call(() => services.matches.get(match.id))
+    expect(detail.match.tossWinnerTeamId).toBe('team-falcons')
+    expect(detail.match.tossDecision).toBe('bat')
   })
 
   it('duplicates a match into a fresh draft', async () => {

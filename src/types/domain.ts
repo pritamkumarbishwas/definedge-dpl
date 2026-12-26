@@ -284,6 +284,11 @@ export interface BallEvent {
   dismissedPlayerId?: Id
   /** Fielder credited on the dismissal (catches, stumpings, run-outs). */
   fielderId?: Id
+  /**
+   * Manually chosen new batter following this wicket. When absent, progression
+   * falls back to the retire queue, then to batting order.
+   */
+  nextBatterId?: Id
   isFreeHit: boolean
   /** Undo marks an event voided instead of deleting it. */
   isVoided: boolean

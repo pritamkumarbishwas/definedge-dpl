@@ -125,6 +125,7 @@ export function AppRouter() {
           <Route index element={<DashboardPage />} />
           <Route path="matches" element={<MatchesPage />} />
           <Route path="matches/new" element={<MatchWizardPage />} />
+          <Route path="matches/:matchId/edit" element={<MatchWizardPage />} />
           <Route path="matches/:matchId" element={<MatchDetailPage />} />
           <Route
             path="matches/:matchId/score"

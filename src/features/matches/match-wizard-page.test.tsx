@@ -15,12 +15,16 @@ beforeAll(() => {
   Element.prototype.scrollIntoView = () => undefined
 })
 
-function renderWizard() {
+function renderWizard(initialEntry = '/app/matches/new') {
   return render(
     <Providers>
-      <MemoryRouter initialEntries={['/app/matches/new']}>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/app/matches/new" element={<MatchWizardPage />} />
+          <Route
+            path="/app/matches/:matchId/edit"
+            element={<MatchWizardPage />}
+          />
           <Route
             path="/app/matches/:matchId"
             element={<div>Match detail</div>}
@@ -159,6 +163,8 @@ describe('MatchWizardPage', () => {
     await clickNext(user)
     await selectOption(user, /Venue/, /Greenfield Stadium/)
     await clickNext(user)
+    await selectOption(user, /Toss winner/, 'Titans CC')
+    await user.click(screen.getByRole('radio', { name: 'Bowl first' }))
     await clickNext(user)
     await pickXi(user, 'Falcons CC')
     await pickXi(user, 'Titans CC')
@@ -177,9 +183,79 @@ describe('MatchWizardPage', () => {
       screen.getByRole('heading', { level: 2, name: 'Squads' }),
     ).toBeInTheDocument()
     expect(screen.getByText('Falcons CC vs Titans CC')).toBeInTheDocument()
+    expect(
+      screen.getByText('Titans CC won the toss and elected to bowl'),
+    ).toBeInTheDocument()
     expect(screen.getAllByText('XI 11/11 · Bench 0')).toHaveLength(2)
     expect(
       screen.getByRole('button', { name: 'Create match' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the toss winner options and the election radios', async () => {
+    const user = userEvent.setup()
+    renderWizard()
+
+    await selectOption(user, /Team A/, 'Falcons CC')
+    await selectOption(user, /Team B/, 'Titans CC')
+    await clickNext(user)
+    await selectOption(user, /Venue/, /Greenfield Stadium/)
+    await clickNext(user)
+
+    expect(
+      screen.getByRole('combobox', { name: /Toss winner/ }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: 'Bat first' })).toBeNull()
+
+    await selectOption(user, /Toss winner/, 'Falcons CC')
+    expect(
+      await screen.findByRole('radio', { name: 'Bat first' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Bat first' })).toHaveAttribute(
+      'data-state',
+      'checked',
+    )
+
+    await user.click(screen.getByRole('radio', { name: 'Bowl first' }))
+    expect(screen.getByRole('radio', { name: 'Bowl first' })).toHaveAttribute(
+      'data-state',
+      'checked',
+    )
+
+    await selectOption(user, /Toss winner/, 'Not recorded yet')
+    expect(screen.queryByRole('radio', { name: 'Bat first' })).toBeNull()
+  })
+
+  it('prefills a stored match in edit mode and saves the changes', async () => {
+    const user = userEvent.setup()
+    renderWizard('/app/matches/match-u3/edit')
+
+    expect(
+      await screen.findByRole('heading', { name: 'Edit match' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Create match' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Save as draft' }),
+    ).not.toBeInTheDocument()
+    await vi.waitFor(() => {
+      expect(
+        screen.getByRole('combobox', { name: /Team A/ }),
+      ).not.toHaveTextContent('Select.')
+    })
+
+    await clickNext(user)
+    await clickNext(user)
+    await clickNext(user)
+    await clickNext(user)
+    expect(
+      await screen.findAllByText(/XI 11\/11/, undefined, { timeout: 5000 }),
+    ).not.toHaveLength(0)
+
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(
+      await screen.findByText('Match detail', undefined, { timeout: 5000 }),
     ).toBeInTheDocument()
   })
 

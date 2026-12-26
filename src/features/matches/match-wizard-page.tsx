@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -21,8 +21,19 @@ import { useToast } from '@/components/ui/toast'
 import { useTimeZone } from '@/features/settings/settings-context'
 import { DEFAULT_TIMEZONE, isValidTimeZone, todayInTimeZone } from '@/lib/date'
 import { cn } from '@/lib/utils'
-import { getServices, type MatchDraftInput, type VenueInput } from '@/services'
-import type { MatchFormat, MatchStage, Player } from '@/types/domain'
+import {
+  getServices,
+  type MatchDetail,
+  type MatchDraftInput,
+  type VenueInput,
+} from '@/services'
+import type {
+  Match,
+  MatchFormat,
+  MatchPlayer,
+  MatchStage,
+  Player,
+} from '@/types/domain'
 
 import { SquadPicker } from './squad-picker'
 import { emptySquad, toXv, type SquadMap, type TeamSquad } from './squad-utils'
@@ -90,6 +101,8 @@ interface WizardState {
   wideBallReBowl: boolean
   notifyFollowers: boolean
   visibility: 'public' | 'private'
+  tossWinnerTeamId: string
+  tossDecision: 'bat' | 'bowl'
   umpire1Id: string
   umpire2Id: string
   thirdUmpireId: string
@@ -124,6 +137,8 @@ function initialState(timeZone: string): WizardState {
     wideBallReBowl: true,
     notifyFollowers: true,
     visibility: 'private',
+    tossWinnerTeamId: '',
+    tossDecision: 'bat',
     umpire1Id: '',
     umpire2Id: '',
     thirdUmpireId: '',
@@ -233,6 +248,8 @@ function buildInput(state: WizardState, squads: SquadMap): MatchDraftInput {
     superOverEnabled: state.superOverEnabled,
     freeHitOnNoBall: state.freeHitOnNoBall,
     wideBallReBowl: state.wideBallReBowl,
+    tossWinnerTeamId: state.tossWinnerTeamId || undefined,
+    tossDecision: state.tossWinnerTeamId ? state.tossDecision : undefined,
     umpire1Id: state.umpire1Id || undefined,
     umpire2Id: state.umpire2Id || undefined,
     thirdUmpireId: state.thirdUmpireId || undefined,
@@ -250,12 +267,102 @@ function buildInput(state: WizardState, squads: SquadMap): MatchDraftInput {
   return input
 }
 
+function stateFromMatch(match: Match, timeZone: string): WizardState {
+  return {
+    tournamentId: match.tournamentId ?? '',
+    stage: match.stage ?? 'Friendly',
+    round: match.round ?? '',
+    teamAId: match.teamAId,
+    teamBId: match.teamBId,
+    date: match.date,
+    startTime: match.startTime,
+    timezone: match.timezone || timeZone,
+    venueId: match.venueId,
+    pitchNotes: match.pitchNotes ?? '',
+    format: match.format,
+    oversPerInnings:
+      match.oversPerInnings == null ? '' : String(match.oversPerInnings),
+    ballsPerOver: String(match.ballsPerOver),
+    maxOversPerBowler:
+      match.maxOversPerBowler == null ? '' : String(match.maxOversPerBowler),
+    powerplayOvers:
+      match.powerplayOvers == null ? '' : String(match.powerplayOvers),
+    inningsPerSide: match.inningsPerSide === 1 ? '1' : '2',
+    dlsEnabled: match.dlsEnabled,
+    superOverEnabled: match.superOverEnabled,
+    freeHitOnNoBall: match.freeHitOnNoBall,
+    wideBallReBowl: match.wideBallReBowl,
+    notifyFollowers: match.notifyFollowers,
+    visibility: match.visibility,
+    tossWinnerTeamId: match.tossWinnerTeamId ?? '',
+    tossDecision: match.tossDecision ?? 'bat',
+    umpire1Id: match.umpire1Id ?? '',
+    umpire2Id: match.umpire2Id ?? '',
+    thirdUmpireId: match.thirdUmpireId ?? '',
+    matchRefereeId: match.matchRefereeId ?? '',
+    scorerUserIds: [...match.scorerUserIds],
+    notes: match.notes ?? '',
+  }
+}
+
+function squadsFromDetail(detail: MatchDetail): SquadMap {
+  const map: SquadMap = {}
+  for (const teamId of [detail.match.teamAId, detail.match.teamBId]) {
+    const rows: MatchPlayer[] = detail.squad.filter(
+      (row) => row.teamId === teamId,
+    )
+    map[teamId] = {
+      xi: rows
+        .filter((row) => row.role === 'xi')
+        .sort((a, b) => (a.battingOrder ?? 99) - (b.battingOrder ?? 99))
+        .map((row) => row.playerId),
+      bench: rows
+        .filter((row) => row.role === 'substitute')
+        .map((row) => row.playerId),
+      captainId: rows.find((row) => row.isCaptain)?.playerId ?? '',
+      keeperId: rows.find((row) => row.isKeeper)?.playerId ?? '',
+    }
+  }
+  return map
+}
+
+/**
+ * Edit-mode shell: resolves the match behind `:matchId` and hands it to the
+ * wizard, which remounts (via key) whenever the route changes so the draft
+ * state always starts from the stored match.
+ */
+export function MatchWizardPage() {
+  const { matchId } = useParams<{ matchId: string }>()
+  const { data: editing, isPending } = useQuery({
+    queryKey: ['match', matchId],
+    queryFn: () => getServices().matches.get(matchId ?? ''),
+    enabled: Boolean(matchId),
+  })
+  if (matchId && (isPending || !editing)) {
+    return (
+      <p role="status" className="text-body text-muted">
+        Loading match…
+      </p>
+    )
+  }
+  return (
+    <WizardFlow key={matchId ?? 'new'} matchId={matchId} editing={editing} />
+  )
+}
+
 /**
  * Five-step wizard for scheduling a new match: fixture, venue & format,
  * rules & officials, squads, and a review summary. Saves a draft at any
- * step or creates and finalises the fixture in one go.
+ * step or creates and finalises the fixture in one go. With `editing` it
+ * prefills from the stored match and saves through the update service.
  */
-export function MatchWizardPage() {
+function WizardFlow({
+  matchId,
+  editing,
+}: {
+  matchId?: string
+  editing?: MatchDetail
+}) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { toast } = useToast()
@@ -263,9 +370,13 @@ export function MatchWizardPage() {
 
   const [step, setStep] = useState(0)
   const [state, setState] = useState<WizardState>(() =>
-    initialState(orgTimeZone),
+    editing
+      ? stateFromMatch(editing.match, orgTimeZone)
+      : initialState(orgTimeZone),
   )
-  const [squads, setSquads] = useState<SquadMap>({})
+  const [squads, setSquads] = useState<SquadMap>(() =>
+    editing ? squadsFromDetail(editing) : {},
+  )
   const [errors, setErrors] = useState<Errors>({})
   const [venueDialogOpen, setVenueDialogOpen] = useState(false)
   const [venueName, setVenueName] = useState('')
@@ -343,19 +454,24 @@ export function MatchWizardPage() {
   }
 
   const saveDraftMutation = useMutation({
-    mutationFn: (input: MatchDraftInput) => getServices().matches.create(input),
+    mutationFn: (input: MatchDraftInput) =>
+      matchId
+        ? getServices().matches.update(matchId, input)
+        : getServices().matches.create(input),
     onSuccess: (match) => {
       invalidateAll()
       toast({
-        title: 'Draft saved',
-        description: 'The match is saved as a draft.',
+        title: matchId ? 'Match updated' : 'Draft saved',
+        description: matchId
+          ? 'The match changes were saved.'
+          : 'The match is saved as a draft.',
         variant: 'success',
       })
       navigate(`/app/matches/${match.id}`)
     },
     onError: (err) => {
       toast({
-        title: 'Could not save draft',
+        title: matchId ? 'Could not update match' : 'Could not save draft',
         description: err instanceof Error ? err.message : undefined,
         variant: 'danger',
       })
@@ -570,9 +686,13 @@ export function MatchWizardPage() {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
       <header>
-        <h1 className="text-title font-semibold text-foreground">New match</h1>
+        <h1 className="text-title font-semibold text-foreground">
+          {editing ? 'Edit match' : 'New match'}
+        </h1>
         <p className="mt-1 text-body text-muted">
-          Schedule a fixture in five steps.
+          {editing
+            ? 'Update the fixture details, then save the changes.'
+            : 'Schedule a fixture in five steps.'}
         </p>
       </header>
 
@@ -827,6 +947,63 @@ export function MatchWizardPage() {
 
           {STEPS[step].id === 'rules' ? (
             <div className="flex flex-col gap-5">
+              <fieldset>
+                <legend className="mb-1.5 block text-caption font-medium text-foreground">
+                  Toss
+                </legend>
+                <p className="mb-2 text-caption text-muted">
+                  Optional at draft time — it can also be recorded from the
+                  match page before play starts.
+                </p>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Select
+                    label="Toss winner"
+                    value={state.tossWinnerTeamId}
+                    onValueChange={(value) =>
+                      patch(
+                        value
+                          ? { tossWinnerTeamId: value }
+                          : { tossWinnerTeamId: '', tossDecision: 'bat' },
+                      )
+                    }
+                    options={[
+                      { value: '', label: 'Not recorded yet' },
+                      ...(state.teamAId
+                        ? [
+                            {
+                              value: state.teamAId,
+                              label: teamName(state.teamAId),
+                            },
+                          ]
+                        : []),
+                      ...(state.teamBId
+                        ? [
+                            {
+                              value: state.teamBId,
+                              label: teamName(state.teamBId),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                  {state.tossWinnerTeamId ? (
+                    <RadioGroup
+                      label="Elected to"
+                      value={state.tossDecision}
+                      onValueChange={(value) =>
+                        patch({
+                          tossDecision: value === 'bowl' ? 'bowl' : 'bat',
+                        })
+                      }
+                      options={[
+                        { value: 'bat', label: 'Bat first' },
+                        { value: 'bowl', label: 'Bowl first' },
+                      ]}
+                    />
+                  ) : null}
+                </div>
+              </fieldset>
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <Checkbox
                   label="DLS available"
@@ -1058,6 +1235,14 @@ export function MatchWizardPage() {
               </ReviewSection>
               <ReviewSection title="Rules & officials">
                 <ReviewItem
+                  label="Toss"
+                  value={
+                    state.tossWinnerTeamId
+                      ? `${teamName(state.tossWinnerTeamId)} won the toss and elected to ${state.tossDecision === 'bat' ? 'bat' : 'bowl'}`
+                      : 'Not recorded yet'
+                  }
+                />
+                <ReviewItem
                   label="Rules"
                   value={
                     [
@@ -1184,23 +1369,30 @@ export function MatchWizardPage() {
             <ChevronLeft className="size-4" aria-hidden="true" />
             Back
           </Button>
-          <Button
-            variant="outline"
-            onClick={() => handleSubmit('draft')}
-            disabled={busy}
-          >
-            Save as draft
-          </Button>
+          {!editing ? (
+            <Button
+              variant="outline"
+              onClick={() => handleSubmit('draft')}
+              disabled={busy}
+            >
+              Save as draft
+            </Button>
+          ) : null}
           {step < STEPS.length - 1 ? (
             <Button onClick={handleNext} disabled={busy}>
               Next
               <ChevronRight className="size-4" aria-hidden="true" />
             </Button>
-          ) : (
+          ) : null}
+          {editing ? (
+            <Button onClick={() => handleSubmit('draft')} disabled={busy}>
+              Save changes
+            </Button>
+          ) : step === STEPS.length - 1 ? (
             <Button onClick={() => handleSubmit('finalize')} disabled={busy}>
               Create match
             </Button>
-          )}
+          ) : null}
         </div>
       </div>
     </div>

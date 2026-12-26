@@ -23,6 +23,10 @@ function renderPage(initialEntry = '/app/matches') {
         <Routes>
           <Route path="/app/matches" element={<MatchesPage />} />
           <Route
+            path="/app/matches/:matchId/edit"
+            element={<div>Edit match</div>}
+          />
+          <Route
             path="/app/matches/:matchId"
             element={<div>Match detail</div>}
           />
@@ -154,6 +158,21 @@ describe('MatchesPage', () => {
     expect(
       await screen.findByText('Match cancelled', {}, FIND_TIMEOUT),
     ).toBeInTheDocument()
+  })
+
+  it('opens the edit wizard from the row actions menu', async () => {
+    const user = userEvent.setup()
+    renderPage('/app/matches?tab=upcoming')
+    await findTable()
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Row actions for Titans CC vs Hawks CC',
+      }),
+    )
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+
+    expect(await screen.findByText('Edit match')).toBeInTheDocument()
   })
 
   it('bulk cancels the cancellable selected matches', async () => {

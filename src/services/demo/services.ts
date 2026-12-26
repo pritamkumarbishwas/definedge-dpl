@@ -1008,6 +1008,27 @@ function validateDraftInput(
   requireTeam(input.teamBId)
   requireVenue(input.venueId)
 
+  if (
+    input.tossWinnerTeamId &&
+    input.tossWinnerTeamId !== input.teamAId &&
+    input.tossWinnerTeamId !== input.teamBId
+  ) {
+    throw new ServiceError(
+      'The toss winner must be one of the two teams.',
+      'validation',
+    )
+  }
+  if (
+    input.tossDecision != null &&
+    input.tossDecision !== 'bat' &&
+    input.tossDecision !== 'bowl'
+  ) {
+    throw new ServiceError(
+      'The toss decision must be bat or bowl.',
+      'validation',
+    )
+  }
+
   if (!DATE_PATTERN.test(input.date ?? '')) {
     throw new ServiceError('Match date must be YYYY-MM-DD.', 'validation')
   }
@@ -1138,6 +1159,8 @@ function draftInputOf(match: Match): MatchDraftInput {
     superOverEnabled: match.superOverEnabled,
     freeHitOnNoBall: match.freeHitOnNoBall,
     wideBallReBowl: match.wideBallReBowl,
+    tossWinnerTeamId: match.tossWinnerTeamId,
+    tossDecision: match.tossDecision,
     umpire1Id: match.umpire1Id,
     umpire2Id: match.umpire2Id,
     thirdUmpireId: match.thirdUmpireId,
@@ -1372,6 +1395,8 @@ function createMatches(): MatchesApi {
           superOverEnabled: input.superOverEnabled,
           freeHitOnNoBall: input.freeHitOnNoBall,
           wideBallReBowl: input.wideBallReBowl,
+          tossWinnerTeamId: input.tossWinnerTeamId,
+          tossDecision: input.tossDecision,
           scorerUserIds: [...new Set(input.scorerUserIds)],
           visibility: input.visibility,
           publicSlug: generatePublicSlug(
@@ -1570,6 +1595,29 @@ function createMatches(): MatchesApi {
           'match-edited',
           'Draft finalised — match scheduled',
         )
+        if (
+          match.tossWinnerTeamId &&
+          match.tossDecision &&
+          match.status === 'scheduled'
+        ) {
+          match.status = 'toss-done'
+          addMatchEvent(
+            match.id,
+            'toss',
+            `${teamName(match.tossWinnerTeamId)} won the toss and elected to ${match.tossDecision}.`,
+            {
+              payload: {
+                winnerTeamId: match.tossWinnerTeamId,
+                decision: match.tossDecision,
+              },
+            },
+          )
+          addMatchAudit(
+            match.id,
+            'toss-recorded',
+            `Toss — ${teamName(match.tossWinnerTeamId)} elected to ${match.tossDecision}`,
+          )
+        }
         logActivity({
           actorUserId: currentActorId(),
           action: 'match.finalized',
@@ -2691,13 +2739,30 @@ function buildScoringContext(matchId: Id): ScoringContext {
       },
     }
   })
+  const nextBall = state.isComplete ? null : nextBallFor(lineup)
+  const dismissedIds = new Set(
+    state.batting
+      .filter((batter) => batter.out)
+      .map((batter) => batter.playerId),
+  )
+  const creaseIds = new Set(
+    [nextBall?.strikerId, nextBall?.nonStrikerId].filter((id): id is string =>
+      Boolean(id),
+    ),
+  )
+  const nextBatterOptions = nextBall
+    ? battingIds.filter(
+        (playerId) => !dismissedIds.has(playerId) && !creaseIds.has(playerId),
+      )
+    : []
   return {
     match,
     inningsId: innings.id,
     inningsKind: innings.kind,
     state,
-    nextBall: state.isComplete ? null : nextBallFor(lineup),
+    nextBall,
     bowlerOptions,
+    nextBatterOptions,
     overs: buildOverAggregates(activeEvents),
     actions: inningsTimeline(innings.id),
     unsyncedBalls: unsyncedBallCount(match.id),
@@ -2728,8 +2793,14 @@ function createScoring(): ScoringApi {
     async recordBall(input) {
       return simulate(() => {
         const lineup = requireScorable(input.matchId)
-        const { match, innings, bowlingIds, activeEvents, maxBallsPerBowler } =
-          lineup
+        const {
+          match,
+          innings,
+          battingIds,
+          bowlingIds,
+          activeEvents,
+          maxBallsPerBowler,
+        } = lineup
 
         if (!Number.isInteger(input.runsOffBat) || input.runsOffBat < 0) {
           throw new ServiceError(
@@ -2837,6 +2908,40 @@ function createScoring(): ScoringApi {
           )
         }
 
+        if (input.nextBatterId != null) {
+          if (!input.isWicket) {
+            throw new ServiceError(
+              'Only a wicket delivery can name the next batter.',
+              'validation',
+            )
+          }
+          if (!battingIds.includes(input.nextBatterId)) {
+            throw new ServiceError(
+              'The next batter must be in the batting XI.',
+              'validation',
+            )
+          }
+          if (
+            state.batting.some(
+              (batter) => batter.playerId === input.nextBatterId && batter.out,
+            )
+          ) {
+            throw new ServiceError(
+              'The next batter has already been dismissed.',
+              'validation',
+            )
+          }
+          if (
+            input.nextBatterId === context.strikerId ||
+            input.nextBatterId === context.nonStrikerId
+          ) {
+            throw new ServiceError(
+              'The next batter is already at the crease.',
+              'validation',
+            )
+          }
+        }
+
         const event: BallEvent = {
           id: nextEventId(),
           inningsId: innings.id,
@@ -2855,6 +2960,7 @@ function createScoring(): ScoringApi {
             : undefined,
           dismissedPlayerId,
           fielderId: input.fielderId,
+          nextBatterId: input.isWicket ? input.nextBatterId : undefined,
           isFreeHit: context.isFreeHit,
           isVoided: false,
           syncState: 'synced',

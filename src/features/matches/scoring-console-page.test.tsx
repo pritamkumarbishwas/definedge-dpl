@@ -191,4 +191,58 @@ describe('ScoringConsolePage', () => {
       await screen.findByText('Strike swapped', {}, FIND_TIMEOUT),
     ).toBeInTheDocument()
   })
+
+  it('shows the next-batter picker when the wicket box is checked', async () => {
+    const user = userEvent.setup()
+    renderPage('match-m1')
+    await screen.findByRole('button', { name: 'Record ball' }, FIND_TIMEOUT)
+
+    expect(
+      screen.queryByRole('combobox', { name: /Next batter/ }),
+    ).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('checkbox', { name: /Wicket/ }))
+
+    const picker = await screen.findByRole(
+      'combobox',
+      { name: /Next batter/ },
+      FIND_TIMEOUT,
+    )
+    await user.click(picker)
+    expect(
+      await screen.findByRole(
+        'option',
+        { name: 'Auto (batting order)' },
+        FIND_TIMEOUT,
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('opens the end-of-over dialog and confirms the next bowler', async () => {
+    const user = userEvent.setup()
+    renderPage('match-m1')
+    await screen.findByRole('button', { name: 'Record ball' }, FIND_TIMEOUT)
+
+    let dialog: HTMLElement | undefined
+    for (let i = 0; i < 7 && !dialog; i += 1) {
+      const runsGroup = screen.getByRole('group', { name: 'Runs off bat' })
+      await user.click(within(runsGroup).getByRole('button', { name: '0' }))
+      await user.click(screen.getByRole('button', { name: 'Record ball' }))
+      dialog = await screen
+        .findByRole('dialog', { name: /End of over/ }, { timeout: 2000 })
+        .catch(() => undefined)
+    }
+    expect(dialog).toBeTruthy()
+    if (!dialog) return
+
+    const group = within(dialog).getByRole('radiogroup', {
+      name: 'Next bowler',
+    })
+    expect(within(group).getAllByRole('radio').length).toBeGreaterThan(0)
+
+    await user.click(
+      within(dialog).getByRole('button', { name: /Start over \d+/ }),
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
 })

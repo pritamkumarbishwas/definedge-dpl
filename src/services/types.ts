@@ -299,6 +299,12 @@ export interface MatchDraftInput {
   superOverEnabled: boolean
   freeHitOnNoBall: boolean
   wideBallReBowl: boolean
+  /**
+   * Optional toss captured at draft time. Stored on the draft and applied
+   * (scheduled → toss-done) when the match is finalised.
+   */
+  tossWinnerTeamId?: Id
+  tossDecision?: 'bat' | 'bowl'
   umpire1Id?: Id
   umpire2Id?: Id
   thirdUmpireId?: Id
@@ -377,6 +383,12 @@ export interface RecordBallInput {
   wicketKind?: WicketKind
   dismissedPlayerId?: Id
   fielderId?: Id
+  /**
+   * Manually chosen new batter after this wicket. Must be an available batter
+   * from the batting XI; omitted falls back to batting order (or the retire
+   * queue). Ignored on non-wicket deliveries.
+   */
+  nextBatterId?: Id
   commentary?: string
   recordedByUserId?: Id
 }
@@ -429,6 +441,11 @@ export interface ScoringContext {
   /** Where the next delivery belongs (batters, bowler, ball number). */
   nextBall: NextBallContext | null
   bowlerOptions: BowlerOption[]
+  /**
+   * Batters eligible to walk out after the next wicket, in batting order:
+   * excludes the dismissed, the pair at the crease, and the completed innings.
+   */
+  nextBatterOptions: Id[]
   /** Completed overs with tokens, oldest first. */
   overs: OverAggregateView[]
   /** Innings-scoped annotations (swap, retire, interruption, review). */
