@@ -10,6 +10,9 @@ import { NoAccessPage } from '@/features/auth/no-access-page'
 import { DashboardPage } from '@/features/dashboard/dashboard-page'
 import { MatchDetailPage } from '@/features/matches/match-detail-page'
 import { MatchesPage } from '@/features/matches/matches-page'
+import { MatchResultPage } from '@/features/matches/match-result-page'
+import { MatchWizardPage } from '@/features/matches/match-wizard-page'
+import { ScoringConsolePage } from '@/features/matches/scoring-console-page'
 import { PlayerDetailPage } from '@/features/players/player-detail-page'
 import { PlayersPage } from '@/features/players/players-page'
 import { HomePage } from '@/features/public/home-page'
@@ -56,7 +59,13 @@ export function AppRouter() {
         >
           <Route index element={<DashboardPage />} />
           <Route path="matches" element={<MatchesPage />} />
+          <Route path="matches/new" element={<MatchWizardPage />} />
           <Route path="matches/:matchId" element={<MatchDetailPage />} />
+          <Route
+            path="matches/:matchId/score"
+            element={<ScoringConsolePage />}
+          />
+          <Route path="matches/:matchId/result" element={<MatchResultPage />} />
           <Route path="teams" element={<TeamsPage />} />
           <Route path="teams/:teamId" element={<TeamDetailPage />} />
           <Route path="players" element={<PlayersPage />} />

@@ -1,0 +1,949 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router'
+
+import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { RadioGroup } from '@/components/ui/radio-group'
+import { Select } from '@/components/ui/select'
+import { useToast } from '@/components/ui/toast'
+import { useTimeZone } from '@/features/settings/settings-context'
+import { DEFAULT_TIMEZONE, isValidTimeZone, todayInTimeZone } from '@/lib/date'
+import { cn } from '@/lib/utils'
+import { getServices, type MatchDraftInput } from '@/services'
+import type { MatchFormat, MatchStage } from '@/types/domain'
+
+import { SquadPicker } from './squad-picker'
+import { emptySquad, toXv, type SquadMap, type TeamSquad } from './squad-utils'
+
+const STEPS = [
+  { id: 'fixture', label: 'Fixture' },
+  { id: 'venue', label: 'Venue & format' },
+  { id: 'rules', label: 'Rules & officials' },
+  { id: 'squads', label: 'Squads' },
+] as const
+
+const STAGES: MatchStage[] = [
+  'League',
+  'Group',
+  'Quarter-final',
+  'Semi-final',
+  'Final',
+  'Friendly',
+]
+
+const FORMATS: MatchFormat[] = ['T10', 'T20', 'ODI', 'TEST', 'CUSTOM']
+
+const DEFAULT_OVERS: Record<MatchFormat, string> = {
+  T10: '10',
+  T20: '20',
+  ODI: '50',
+  TEST: '',
+  CUSTOM: '',
+}
+
+const TIMEZONES = [
+  DEFAULT_TIMEZONE,
+  'UTC',
+  'Europe/London',
+  'America/New_York',
+  'Australia/Sydney',
+  'Asia/Dubai',
+  'Asia/Singapore',
+]
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+const TIME_PATTERN = /^\d{2}:\d{2}$/
+
+interface WizardState {
+  tournamentId: string
+  stage: MatchStage
+  round: string
+  teamAId: string
+  teamBId: string
+  date: string
+  startTime: string
+  timezone: string
+  venueId: string
+  pitchNotes: string
+  format: MatchFormat
+  oversPerInnings: string
+  ballsPerOver: string
+  maxOversPerBowler: string
+  powerplayOvers: string
+  inningsPerSide: '1' | '2'
+  dlsEnabled: boolean
+  superOverEnabled: boolean
+  freeHitOnNoBall: boolean
+  wideBallReBowl: boolean
+  notifyFollowers: boolean
+  visibility: 'public' | 'private'
+  umpire1Id: string
+  umpire2Id: string
+  thirdUmpireId: string
+  matchRefereeId: string
+  scorerUserIds: string[]
+  notes: string
+}
+
+type Errors = Record<string, string>
+
+function initialState(timeZone: string): WizardState {
+  return {
+    tournamentId: '',
+    stage: 'Friendly',
+    round: '',
+    teamAId: '',
+    teamBId: '',
+    date: todayInTimeZone(timeZone),
+    startTime: '09:30',
+    timezone: timeZone,
+    venueId: '',
+    pitchNotes: '',
+    format: 'T20',
+    oversPerInnings: DEFAULT_OVERS.T20,
+    ballsPerOver: '6',
+    maxOversPerBowler: '',
+    powerplayOvers: '',
+    inningsPerSide: '2',
+    dlsEnabled: true,
+    superOverEnabled: true,
+    freeHitOnNoBall: true,
+    wideBallReBowl: true,
+    notifyFollowers: true,
+    visibility: 'private',
+    umpire1Id: '',
+    umpire2Id: '',
+    thirdUmpireId: '',
+    matchRefereeId: '',
+    scorerUserIds: [],
+    notes: '',
+  }
+}
+
+function validateFixture(state: WizardState): Errors {
+  const errors: Errors = {}
+  if (!state.teamAId) errors.teamAId = 'Select the first team.'
+  if (!state.teamBId) errors.teamBId = 'Select the opposing team.'
+  if (state.teamAId && state.teamAId === state.teamBId) {
+    errors.teamBId = 'A match needs two different teams.'
+  }
+  if (!DATE_PATTERN.test(state.date)) {
+    errors.date = 'Match date must be YYYY-MM-DD.'
+  }
+  if (!TIME_PATTERN.test(state.startTime)) {
+    errors.startTime = 'Start time must be HH:MM.'
+  }
+  if (!isValidTimeZone(state.timezone)) {
+    errors.timezone = 'Unknown timezone.'
+  }
+  return errors
+}
+
+function validateVenueFormat(state: WizardState): Errors {
+  const errors: Errors = {}
+  if (!state.venueId) errors.venueId = 'Select a venue.'
+  if (state.oversPerInnings !== '') {
+    const overs = Number(state.oversPerInnings)
+    if (!Number.isInteger(overs) || overs <= 0) {
+      errors.oversPerInnings = 'Overs must be a positive whole number.'
+    }
+  }
+  const balls = Number(state.ballsPerOver)
+  if (!Number.isInteger(balls) || balls < 4 || balls > 10) {
+    errors.ballsPerOver = 'Balls per over must be between 4 and 10.'
+  }
+  if (state.maxOversPerBowler !== '') {
+    const max = Number(state.maxOversPerBowler)
+    if (!Number.isInteger(max) || max <= 0) {
+      errors.maxOversPerBowler = 'Must be a positive whole number.'
+    }
+  }
+  if (state.powerplayOvers !== '') {
+    const powerplay = Number(state.powerplayOvers)
+    if (!Number.isInteger(powerplay) || powerplay <= 0) {
+      errors.powerplayOvers = 'Must be a positive whole number.'
+    }
+  }
+  if (state.pitchNotes.length > 200) {
+    errors.pitchNotes = 'Keep pitch notes under 200 characters.'
+  }
+  return errors
+}
+
+function validateRules(state: WizardState): Errors {
+  const errors: Errors = {}
+  if (state.scorerUserIds.length > 3) {
+    errors.scorerUserIds = 'A match can have at most three scorers.'
+  }
+  return errors
+}
+
+function validateSquads(
+  squads: SquadMap,
+  teamAId: string,
+  teamBId: string,
+): Errors {
+  const errors: Errors = {}
+  for (const teamId of [teamAId, teamBId]) {
+    const squad = squads[teamId]
+    if (!squad || squad.xi.length !== 11) {
+      errors[`xi-${teamId}`] = 'Select exactly 11 players in batting order.'
+    }
+  }
+  return errors
+}
+
+function buildInput(state: WizardState, squads: SquadMap): MatchDraftInput {
+  const input: MatchDraftInput = {
+    tournamentId: state.tournamentId || undefined,
+    stage: state.stage,
+    round: state.round.trim() || undefined,
+    teamAId: state.teamAId,
+    teamBId: state.teamBId,
+    venueId: state.venueId,
+    pitchNotes: state.pitchNotes.trim() || undefined,
+    date: state.date,
+    startTime: state.startTime,
+    timezone: state.timezone,
+    format: state.format,
+    oversPerInnings:
+      state.oversPerInnings === '' ? null : Number(state.oversPerInnings),
+    ballsPerOver: Number(state.ballsPerOver),
+    maxOversPerBowler:
+      state.maxOversPerBowler === ''
+        ? undefined
+        : Number(state.maxOversPerBowler),
+    powerplayOvers:
+      state.powerplayOvers === '' ? undefined : Number(state.powerplayOvers),
+    inningsPerSide: state.inningsPerSide === '1' ? 1 : 2,
+    dlsEnabled: state.dlsEnabled,
+    superOverEnabled: state.superOverEnabled,
+    freeHitOnNoBall: state.freeHitOnNoBall,
+    wideBallReBowl: state.wideBallReBowl,
+    umpire1Id: state.umpire1Id || undefined,
+    umpire2Id: state.umpire2Id || undefined,
+    thirdUmpireId: state.thirdUmpireId || undefined,
+    matchRefereeId: state.matchRefereeId || undefined,
+    scorerUserIds: state.scorerUserIds,
+    visibility: state.visibility,
+    notifyFollowers: state.notifyFollowers,
+    notes: state.notes.trim() || undefined,
+  }
+  const squadA = squads[state.teamAId]
+  const squadB = squads[state.teamBId]
+  if (squadA && squadB && squadA.xi.length === 11 && squadB.xi.length === 11) {
+    input.xis = [toXv(state.teamAId, squadA), toXv(state.teamBId, squadB)]
+  }
+  return input
+}
+
+/**
+ * Four-step wizard for scheduling a new match: fixture, venue & format,
+ * rules & officials, and squads. Saves a draft or creates and finalises the
+ * fixture in one go.
+ */
+export function MatchWizardPage() {
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { toast } = useToast()
+  const orgTimeZone = useTimeZone()
+
+  const [step, setStep] = useState(0)
+  const [state, setState] = useState<WizardState>(() =>
+    initialState(orgTimeZone),
+  )
+  const [squads, setSquads] = useState<SquadMap>({})
+  const [errors, setErrors] = useState<Errors>({})
+
+  const patch = (partial: Partial<WizardState>) =>
+    setState((prev) => ({ ...prev, ...partial }))
+
+  const { data: teams } = useQuery({
+    queryKey: ['teams'],
+    queryFn: () => getServices().teams.list(),
+  })
+  const { data: tournaments } = useQuery({
+    queryKey: ['tournaments'],
+    queryFn: () => getServices().tournaments.list(),
+  })
+  const { data: venues } = useQuery({
+    queryKey: ['venues'],
+    queryFn: () => getServices().venues.list(),
+  })
+  const { data: users } = useQuery({
+    queryKey: ['users'],
+    queryFn: () => getServices().users.list(),
+  })
+  const { data: rosterA } = useQuery({
+    queryKey: ['team-players', state.teamAId],
+    queryFn: () => getServices().players.listByTeam(state.teamAId),
+    enabled: step === 3 && Boolean(state.teamAId),
+  })
+  const { data: rosterB } = useQuery({
+    queryKey: ['team-players', state.teamBId],
+    queryFn: () => getServices().players.listByTeam(state.teamBId),
+    enabled: step === 3 && Boolean(state.teamBId),
+  })
+
+  const teamName = (teamId: string) =>
+    teams?.find((team) => team.id === teamId)?.name ?? 'Team'
+
+  const invalidateAll = () => {
+    void queryClient.invalidateQueries({ queryKey: ['matches'] })
+    void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+    void queryClient.invalidateQueries({ queryKey: ['activity'] })
+  }
+
+  const saveDraftMutation = useMutation({
+    mutationFn: (input: MatchDraftInput) => getServices().matches.create(input),
+    onSuccess: (match) => {
+      invalidateAll()
+      toast({
+        title: 'Draft saved',
+        description: 'The match is saved as a draft.',
+        variant: 'success',
+      })
+      navigate(`/app/matches/${match.id}`)
+    },
+    onError: (err) => {
+      toast({
+        title: 'Could not save draft',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'danger',
+      })
+    },
+  })
+
+  const createFinalMutation = useMutation({
+    mutationFn: async (input: MatchDraftInput) => {
+      const match = await getServices().matches.create(input)
+      await getServices().matches.finalize(match.id)
+      return match
+    },
+    onSuccess: (match) => {
+      invalidateAll()
+      toast({
+        title: 'Match created',
+        description: 'The fixture is scheduled.',
+        variant: 'success',
+      })
+      navigate(`/app/matches/${match.id}`)
+    },
+    onError: (err) => {
+      toast({
+        title: 'Could not create match',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'danger',
+      })
+    },
+  })
+
+  const busy = saveDraftMutation.isPending || createFinalMutation.isPending
+
+  const handleNext = () => {
+    const validators = [validateFixture, validateVenueFormat, validateRules]
+    const validate = validators[step]
+    if (!validate) return
+    const nextErrors = validate(state)
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors)
+      return
+    }
+    setErrors({})
+    setStep((prev) => Math.min(prev + 1, STEPS.length - 1))
+  }
+
+  const handleSubmit = (mode: 'draft' | 'finalize') => {
+    const rulesErrors = validateRules(state)
+    if (mode === 'finalize' && state.scorerUserIds.length === 0) {
+      rulesErrors.scorerUserIds =
+        'Assign at least one scorer before creating the match.'
+    }
+    const gates: Array<[number, Errors]> = [
+      [0, validateFixture(state)],
+      [1, validateVenueFormat(state)],
+      [2, rulesErrors],
+    ]
+    if (mode === 'finalize') {
+      gates.push([3, validateSquads(squads, state.teamAId, state.teamBId)])
+    }
+    for (const [gateStep, gateErrors] of gates) {
+      if (Object.keys(gateErrors).length > 0) {
+        setStep(gateStep)
+        setErrors(gateErrors)
+        return
+      }
+    }
+    setErrors({})
+    const input = buildInput(state, squads)
+    if (mode === 'finalize') createFinalMutation.mutate(input)
+    else saveDraftMutation.mutate(input)
+  }
+
+  const changeTeam = (side: 'teamAId' | 'teamBId', teamId: string) => {
+    const previousTeamId = state[side]
+    if (previousTeamId && previousTeamId !== teamId) {
+      setSquads((prev) => {
+        const next = { ...prev }
+        delete next[previousTeamId]
+        return next
+      })
+    }
+    patch({ [side]: teamId } as Partial<WizardState>)
+  }
+
+  const togglePlayer = (teamId: string, playerId: string) => {
+    setSquads((prev) => {
+      const squad = prev[teamId] ?? emptySquad()
+      const next: TeamSquad = {
+        ...squad,
+        xi: [...squad.xi],
+        bench: [...squad.bench],
+      }
+      if (next.xi.includes(playerId)) {
+        next.xi = next.xi.filter((id) => id !== playerId)
+        if (next.captainId === playerId) next.captainId = ''
+        if (next.keeperId === playerId) next.keeperId = ''
+      } else if (next.bench.includes(playerId)) {
+        next.bench = next.bench.filter((id) => id !== playerId)
+      } else if (next.xi.length < 11) {
+        next.xi.push(playerId)
+      } else if (next.bench.length < 5) {
+        next.bench.push(playerId)
+      } else {
+        return prev
+      }
+      return { ...prev, [teamId]: next }
+    })
+  }
+
+  const toggleCaptain = (teamId: string, playerId: string) => {
+    setSquads((prev) => {
+      const squad = prev[teamId] ?? emptySquad()
+      return {
+        ...prev,
+        [teamId]: {
+          ...squad,
+          captainId: squad.captainId === playerId ? '' : playerId,
+        },
+      }
+    })
+  }
+
+  const toggleKeeper = (teamId: string, playerId: string) => {
+    setSquads((prev) => {
+      const squad = prev[teamId] ?? emptySquad()
+      return {
+        ...prev,
+        [teamId]: {
+          ...squad,
+          keeperId: squad.keeperId === playerId ? '' : playerId,
+        },
+      }
+    })
+  }
+
+  const teamOptions = useMemo(
+    () => [
+      { value: '', label: 'Select a team' },
+      ...(teams ?? []).map((team) => ({ value: team.id, label: team.name })),
+    ],
+    [teams],
+  )
+  const tournamentOptions = useMemo(
+    () => [
+      { value: '', label: 'Not part of a tournament' },
+      ...(tournaments ?? []).map((tournament) => ({
+        value: tournament.id,
+        label: tournament.name,
+      })),
+    ],
+    [tournaments],
+  )
+  const venueOptions = useMemo(
+    () => [
+      { value: '', label: 'Select a venue' },
+      ...(venues ?? []).map((venue) => ({
+        value: venue.id,
+        label: venue.city ? `${venue.name}, ${venue.city}` : venue.name,
+      })),
+    ],
+    [venues],
+  )
+  const officialOptions = useMemo(
+    () => [
+      { value: '', label: 'Not assigned' },
+      ...(users ?? []).map((user) => ({
+        value: user.id,
+        label: `${user.name} (${user.role})`,
+      })),
+    ],
+    [users],
+  )
+
+  const squadA = squads[state.teamAId] ?? emptySquad()
+  const squadB = squads[state.teamBId] ?? emptySquad()
+
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
+      <header>
+        <h1 className="text-title font-semibold text-foreground">New match</h1>
+        <p className="mt-1 text-body text-muted">
+          Schedule a fixture in four steps.
+        </p>
+      </header>
+
+      <ol className="flex flex-wrap gap-2" aria-label="Wizard steps">
+        {STEPS.map((entry, index) => {
+          const isCurrent = index === step
+          const isDone = index < step
+          return (
+            <li key={entry.id}>
+              <button
+                type="button"
+                disabled={index > step || busy}
+                onClick={() => {
+                  setErrors({})
+                  setStep(index)
+                }}
+                aria-current={isCurrent ? 'step' : undefined}
+                className={cn(
+                  'flex items-center gap-2 rounded-control px-3 py-2 text-caption font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+                  isCurrent
+                    ? 'bg-primary text-primary-foreground'
+                    : isDone
+                      ? 'bg-primary-tint text-foreground hover:bg-primary-tint/70'
+                      : 'bg-divider text-muted',
+                )}
+              >
+                <span
+                  className={cn(
+                    'flex size-5 items-center justify-center rounded-full text-caption tabular-nums',
+                    isCurrent
+                      ? 'bg-primary-foreground/20'
+                      : 'bg-surface text-muted',
+                  )}
+                  aria-hidden="true"
+                >
+                  {index + 1}
+                </span>
+                {entry.label}
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+
+      <Card>
+        <CardContent className="flex flex-col gap-5 p-6">
+          {STEPS[step].id === 'fixture' ? (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Select
+                label="Tournament"
+                value={state.tournamentId}
+                onValueChange={(value) => patch({ tournamentId: value })}
+                options={tournamentOptions}
+              />
+              <Select
+                label="Stage"
+                value={state.stage}
+                onValueChange={(value) => patch({ stage: value as MatchStage })}
+                options={STAGES.map((stage) => ({
+                  value: stage,
+                  label: stage,
+                }))}
+              />
+              <Input
+                label="Round"
+                placeholder="e.g. Round 2 or Qualifier"
+                value={state.round}
+                onChange={(event) => patch({ round: event.target.value })}
+              />
+              <Select
+                label="Team A"
+                isRequired
+                value={state.teamAId}
+                onValueChange={(value) => changeTeam('teamAId', value)}
+                options={teamOptions}
+                error={errors.teamAId}
+              />
+              <Select
+                label="Team B"
+                isRequired
+                value={state.teamBId}
+                onValueChange={(value) => changeTeam('teamBId', value)}
+                options={teamOptions}
+                error={errors.teamBId}
+              />
+              <Input
+                label="Date"
+                isRequired
+                type="date"
+                value={state.date}
+                onChange={(event) => patch({ date: event.target.value })}
+                error={errors.date}
+              />
+              <Input
+                label="Start time"
+                isRequired
+                type="time"
+                value={state.startTime}
+                onChange={(event) => patch({ startTime: event.target.value })}
+                error={errors.startTime}
+              />
+              <Select
+                label="Timezone"
+                isRequired
+                value={state.timezone}
+                onValueChange={(value) => patch({ timezone: value })}
+                options={TIMEZONES.map((zone) => ({
+                  value: zone,
+                  label: zone,
+                }))}
+                error={errors.timezone}
+              />
+            </div>
+          ) : null}
+
+          {STEPS[step].id === 'venue' ? (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Select
+                label="Venue"
+                isRequired
+                value={state.venueId}
+                onValueChange={(value) => patch({ venueId: value })}
+                options={venueOptions}
+                error={errors.venueId}
+              />
+              <Select
+                label="Format"
+                value={state.format}
+                onValueChange={(value) => {
+                  const format = value as MatchFormat
+                  patch({
+                    format,
+                    oversPerInnings:
+                      format === 'CUSTOM'
+                        ? state.oversPerInnings
+                        : DEFAULT_OVERS[format],
+                  })
+                }}
+                options={FORMATS.map((format) => ({
+                  value: format,
+                  label: format,
+                }))}
+              />
+              <Input
+                label="Overs per innings"
+                type="number"
+                min={1}
+                value={state.oversPerInnings}
+                disabled={state.format === 'TEST'}
+                hint={
+                  state.format === 'TEST'
+                    ? 'Test matches use unlimited overs.'
+                    : 'Leave empty for unlimited overs.'
+                }
+                onChange={(event) =>
+                  patch({ oversPerInnings: event.target.value })
+                }
+                error={errors.oversPerInnings}
+              />
+              <Input
+                label="Balls per over"
+                type="number"
+                min={4}
+                max={10}
+                value={state.ballsPerOver}
+                onChange={(event) =>
+                  patch({ ballsPerOver: event.target.value })
+                }
+                error={errors.ballsPerOver}
+              />
+              <Input
+                label="Max overs per bowler"
+                type="number"
+                min={1}
+                value={state.maxOversPerBowler}
+                hint="Defaults to one fifth of the innings when empty."
+                onChange={(event) =>
+                  patch({ maxOversPerBowler: event.target.value })
+                }
+                error={errors.maxOversPerBowler}
+              />
+              <Input
+                label="Powerplay overs"
+                type="number"
+                min={1}
+                value={state.powerplayOvers}
+                hint="Optional fielding-restriction window."
+                onChange={(event) =>
+                  patch({ powerplayOvers: event.target.value })
+                }
+                error={errors.powerplayOvers}
+              />
+              <RadioGroup
+                label="Innings per side"
+                value={state.inningsPerSide}
+                onValueChange={(value) =>
+                  patch({ inningsPerSide: value === '1' ? '1' : '2' })
+                }
+                options={[
+                  { value: '2', label: 'Two innings (chase)' },
+                  { value: '1', label: 'One innings' },
+                ]}
+              />
+              <div className="w-full sm:col-span-2">
+                <label
+                  htmlFor="pitch-notes"
+                  className="mb-1.5 block text-caption font-medium text-foreground"
+                >
+                  Pitch notes
+                </label>
+                <textarea
+                  id="pitch-notes"
+                  value={state.pitchNotes}
+                  maxLength={200}
+                  rows={3}
+                  onChange={(event) =>
+                    patch({ pitchNotes: event.target.value })
+                  }
+                  aria-invalid={errors.pitchNotes ? true : undefined}
+                  className={cn(
+                    'w-full rounded-control border bg-surface px-3 py-2 text-body text-foreground transition-colors placeholder:text-muted',
+                    errors.pitchNotes ? 'border-danger' : 'border-input-border',
+                  )}
+                  placeholder="e.g. Fresh outfield, expected to favour seamers"
+                />
+                <p className="mt-1 text-caption text-muted">
+                  {errors.pitchNotes ? (
+                    <span role="alert" className="text-danger">
+                      {errors.pitchNotes}
+                    </span>
+                  ) : (
+                    `${state.pitchNotes.length}/200 characters`
+                  )}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {STEPS[step].id === 'rules' ? (
+            <div className="flex flex-col gap-5">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Checkbox
+                  label="DLS available"
+                  description="Allow interruptions with revised targets."
+                  checked={state.dlsEnabled}
+                  onCheckedChange={(checked) =>
+                    patch({ dlsEnabled: checked === true })
+                  }
+                />
+                <Checkbox
+                  label="Super over"
+                  description="Allow a shootout when the match is tied."
+                  checked={state.superOverEnabled}
+                  onCheckedChange={(checked) =>
+                    patch({ superOverEnabled: checked === true })
+                  }
+                />
+                <Checkbox
+                  label="Free hit on no-ball"
+                  checked={state.freeHitOnNoBall}
+                  onCheckedChange={(checked) =>
+                    patch({ freeHitOnNoBall: checked === true })
+                  }
+                />
+                <Checkbox
+                  label="Wide is re-bowled"
+                  checked={state.wideBallReBowl}
+                  onCheckedChange={(checked) =>
+                    patch({ wideBallReBowl: checked === true })
+                  }
+                />
+                <Checkbox
+                  label="Notify followers on result"
+                  checked={state.notifyFollowers}
+                  onCheckedChange={(checked) =>
+                    patch({ notifyFollowers: checked === true })
+                  }
+                />
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Select
+                  label="Visibility"
+                  value={state.visibility}
+                  onValueChange={(value) =>
+                    patch({
+                      visibility: value === 'public' ? 'public' : 'private',
+                    })
+                  }
+                  options={[
+                    { value: 'private', label: 'Private' },
+                    { value: 'public', label: 'Public' },
+                  ]}
+                />
+                <Select
+                  label="Umpire 1"
+                  value={state.umpire1Id}
+                  onValueChange={(value) => patch({ umpire1Id: value })}
+                  options={officialOptions}
+                />
+                <Select
+                  label="Umpire 2"
+                  value={state.umpire2Id}
+                  onValueChange={(value) => patch({ umpire2Id: value })}
+                  options={officialOptions}
+                />
+                <Select
+                  label="Third umpire"
+                  value={state.thirdUmpireId}
+                  onValueChange={(value) => patch({ thirdUmpireId: value })}
+                  options={officialOptions}
+                />
+                <Select
+                  label="Match referee"
+                  value={state.matchRefereeId}
+                  onValueChange={(value) => patch({ matchRefereeId: value })}
+                  options={officialOptions}
+                />
+              </div>
+
+              <fieldset>
+                <legend className="mb-1.5 block text-caption font-medium text-foreground">
+                  Scorers
+                </legend>
+                {errors.scorerUserIds ? (
+                  <p role="alert" className="mb-2 text-caption text-danger">
+                    {errors.scorerUserIds}
+                  </p>
+                ) : (
+                  <p className="mb-2 text-caption text-muted">
+                    Pick one to three users. Required when the match is created,
+                    optional for drafts.
+                  </p>
+                )}
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {(users ?? []).map((user) => {
+                    const checked = state.scorerUserIds.includes(user.id)
+                    return (
+                      <Checkbox
+                        key={user.id}
+                        label={user.name}
+                        description={user.email}
+                        checked={checked}
+                        disabled={!checked && state.scorerUserIds.length >= 3}
+                        onCheckedChange={(isChecked) =>
+                          patch({
+                            scorerUserIds:
+                              isChecked === true
+                                ? [...state.scorerUserIds, user.id]
+                                : state.scorerUserIds.filter(
+                                    (id) => id !== user.id,
+                                  ),
+                          })
+                        }
+                      />
+                    )
+                  })}
+                </div>
+              </fieldset>
+
+              <div className="w-full">
+                <label
+                  htmlFor="match-notes"
+                  className="mb-1.5 block text-caption font-medium text-foreground"
+                >
+                  Notes
+                </label>
+                <textarea
+                  id="match-notes"
+                  value={state.notes}
+                  rows={3}
+                  onChange={(event) => patch({ notes: event.target.value })}
+                  className="w-full rounded-control border border-input-border bg-surface px-3 py-2 text-body text-foreground transition-colors placeholder:text-muted"
+                  placeholder="Anything else worth recording"
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {STEPS[step].id === 'squads' ? (
+            <div className="flex flex-col gap-4">
+              <p className="text-caption text-muted">
+                Build both XIs in batting order, then add up to five bench
+                players per side. Drafts can be saved before squads are
+                complete.
+              </p>
+              <div className="grid gap-4 lg:grid-cols-2">
+                <SquadPicker
+                  teamId={state.teamAId}
+                  teamName={teamName(state.teamAId)}
+                  roster={rosterA}
+                  squad={squadA}
+                  error={errors[`xi-${state.teamAId}`]}
+                  onToggle={togglePlayer}
+                  onCaptain={toggleCaptain}
+                  onKeeper={toggleKeeper}
+                />
+                <SquadPicker
+                  teamId={state.teamBId}
+                  teamName={teamName(state.teamBId)}
+                  roster={rosterB}
+                  squad={squadB}
+                  error={errors[`xi-${state.teamBId}`]}
+                  onToggle={togglePlayer}
+                  onCaptain={toggleCaptain}
+                  onKeeper={toggleKeeper}
+                />
+              </div>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Button variant="ghost" onClick={() => navigate('/app/matches')}>
+          Cancel
+        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              setErrors({})
+              setStep((prev) => Math.max(prev - 1, 0))
+            }}
+            disabled={step === 0 || busy}
+          >
+            <ChevronLeft className="size-4" aria-hidden="true" />
+            Back
+          </Button>
+          {step < STEPS.length - 1 ? (
+            <Button onClick={handleNext} disabled={busy}>
+              Next
+              <ChevronRight className="size-4" aria-hidden="true" />
+            </Button>
+          ) : (
+            <>
+              <Button
+                variant="outline"
+                onClick={() => handleSubmit('draft')}
+                disabled={busy}
+              >
+                Save as draft
+              </Button>
+              <Button onClick={() => handleSubmit('finalize')} disabled={busy}>
+                Create match
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

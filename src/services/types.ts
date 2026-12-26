@@ -404,6 +404,8 @@ export interface OverAggregateView {
   wickets: number
   /** Ball-by-ball tokens, e.g. ["1", "wd", "4", "W"]. */
   tokens: string[]
+  /** Ball event ids parallel to `tokens`, for void/edit corrections. */
+  ballIds: Id[]
   bowlerId?: string
 }
 

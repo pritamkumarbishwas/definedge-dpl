@@ -1,10 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Plus, Trophy, UserRound, Users } from 'lucide-react'
 import { useCallback, useState } from 'react'
+import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Select, type SelectOption } from '@/components/ui/select'
-import { MatchFormDialog } from '@/features/matches/match-form-dialog'
 import { PlayerFormDialog } from '@/features/players/player-form-dialog'
 import { TeamFormDialog } from '@/features/teams/team-form-dialog'
 import { TournamentFormDialog } from '@/features/tournaments/tournament-form-dialog'
@@ -19,7 +19,7 @@ import { StatCards } from './stat-cards'
 import { TopPerformersCard } from './top-performers-card'
 import { UpcomingCard } from './upcoming-card'
 
-type DialogKind = 'match' | 'team' | 'player' | 'tournament'
+type DialogKind = 'team' | 'player' | 'tournament'
 
 const RANGE_OPTIONS: SelectOption[] = [
   { value: 'today', label: 'Today' },
@@ -30,6 +30,7 @@ const RANGE_OPTIONS: SelectOption[] = [
 
 export function DashboardPage() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [range, setRange] = useState<DashboardRange>('last30d')
   const [createDialog, setCreateDialog] = useState<DialogKind | null>(null)
 
@@ -61,7 +62,7 @@ export function DashboardPage() {
             className="w-44"
           />
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => setCreateDialog('match')}>
+            <Button onClick={() => navigate('/app/matches/new')}>
               <Plus className="size-4" />
               New match
             </Button>
@@ -100,11 +101,6 @@ export function DashboardPage() {
         </div>
       </div>
 
-      <MatchFormDialog
-        open={createDialog === 'match'}
-        onOpenChange={(open) => setCreateDialog(open ? 'match' : null)}
-        onSaved={() => invalidate('matches')}
-      />
       <TeamFormDialog
         open={createDialog === 'team'}
         onOpenChange={(open) => setCreateDialog(open ? 'team' : null)}

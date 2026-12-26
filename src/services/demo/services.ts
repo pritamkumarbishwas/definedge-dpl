@@ -2480,6 +2480,7 @@ function buildOverAggregates(events: BallEvent[]): OverAggregateView[] {
       runs: balls.reduce((sum, ball) => sum + ball.totalRuns, 0),
       wickets: balls.filter((ball) => ball.isWicket).length,
       tokens: balls.map((ball) => ballToken(ball)),
+      ballIds: balls.map((ball) => ball.id),
       bowlerId: balls[balls.length - 1]?.bowlerId,
     }))
 }
