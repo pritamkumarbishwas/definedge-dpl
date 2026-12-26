@@ -329,6 +329,8 @@ export interface MatchesApi {
   setToss(input: SetTossInput): Promise<Match>
   /** Flips a scheduled match to live, creating the first innings. */
   start(matchId: Id): Promise<Match>
+  /** Creates the super-over innings pair after a tied chase. */
+  startSuperOver(matchId: Id): Promise<Match>
   cancel(matchId: Id, reason: string): Promise<Match>
   abandon(matchId: Id, reason: string): Promise<Match>
   /** Replaces both squads; called by the wizard and the Squads tab. */

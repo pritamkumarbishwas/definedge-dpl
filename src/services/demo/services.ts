@@ -1,11 +1,17 @@
-import { reduce, type InningsState } from '@/engine'
-import { DEFAULT_TIMEZONE, isValidTimeZone } from '@/lib/date'
+import { ballToken, reduce, type InningsState } from '@/engine'
+import {
+  DEFAULT_TIMEZONE,
+  isValidTimeZone,
+  zonedWallTimeToIso,
+} from '@/lib/date'
 import type {
   ActivityLogEntry,
   BallEvent,
   Id,
   Innings,
   Match,
+  MatchAuditEntry,
+  MatchAuditKind,
   MatchEvent,
   MatchStatus,
   Notification,
@@ -15,6 +21,8 @@ import type {
   SquadClaim,
   Team,
   User,
+  Venue,
+  WicketKind,
 } from '@/types/domain'
 
 import { devControls } from '../dev-controls'
@@ -24,31 +32,42 @@ import {
   type AppSettings,
   type AuthApi,
   type AuthSession,
+  type BallEditInput,
+  type BowlerOption,
   type ClaimsApi,
   type AttentionItem,
   type DashboardApi,
   type DashboardRange,
+  type EditBallInput,
+  type InterruptionInput,
   type LiveMatchRow,
-  type PerformerLeader,
-  type RecentResultRow,
-  type RunsPerMatchPoint,
-  type ScoringState,
-  type StatCard,
-  type TopPerformers,
-  type UpcomingMatchRow,
-  type MatchesApi,
   type MatchDetail,
-  type MatchInput,
+  type MatchDraftInput,
+  type MatchesApi,
+  type MatchFilters,
+  type MatchListItem,
+  type InningsScore,
   type MatchResult,
-  type MatchSummary,
   type NotificationsApi,
   type OrgUser,
+  type OverAggregateView,
   type OverSummary,
+  type PerformerLeader,
   type PlayerInput,
   type PlayersApi,
+  type PublishResultInput,
+  type RecentResultRow,
+  type RecordBallInput,
+  type RetireBatterInput,
+  type RetireReturnInput,
+  type RunsPerMatchPoint,
   type ScoringApi,
+  type ScoringContext,
+  type ScoringState,
+  type SetTossInput,
   type SettingsApi,
   type ServiceBundle,
+  type StatCard,
   type TeamDetail,
   type TeamInput,
   type TeamsApi,
@@ -56,10 +75,21 @@ import {
   type TournamentsApi,
   type TournamentDetail,
   type TournamentStanding,
+  type TopPerformers,
+  type UpcomingMatchRow,
   type UserPreferences,
   type UsersApi,
+  type VenueInput,
+  type VenuesApi,
+  type VoidBallInput,
+  type XvInput,
 } from '../types'
-import { computeCurrentBatters, computeNextBallContext } from './progression'
+import {
+  bowlerFigures,
+  computeCurrentBatters,
+  computeNextBallContext,
+  validateBowlerSelection,
+} from './progression'
 import { readJson, removeKey, simulate, store, writeJson } from './store'
 
 const SESSION_KEY = 'crickethub.demo.session.v1'
@@ -67,13 +97,27 @@ const PREFERENCES_KEY = 'crickethub.demo.preferences.v1'
 const DEMO_PASSWORD = 'demo1234'
 const DEFAULT_ADMIN_ID = 'user-priya'
 
-const MATCH_FORMATS = ['T10', 'T20', 'ODI', 'CUSTOM'] as const
+const MATCH_FORMATS = ['T10', 'T20', 'ODI', 'TEST', 'CUSTOM'] as const
 const PLAYER_ROLES: PlayerRole[] = [
   'batter',
   'bowler',
   'all-rounder',
   'wicket-keeper',
 ]
+const MONTH_NAMES = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
+] as const
 
 // ---------------------------------------------------------------------------
 // Shared mutation helpers
@@ -191,7 +235,8 @@ function startingXI(matchId: Id, teamId: Id): Id[] {
   return store
     .get()
     .matchPlayers.filter(
-      (mp) => mp.matchId === matchId && mp.teamId === teamId && mp.isStartingXI,
+      (mp) =>
+        mp.matchId === matchId && mp.teamId === teamId && mp.role === 'xi',
     )
     .sort((a, b) => (a.battingOrder ?? 99) - (b.battingOrder ?? 99))
     .map((mp) => mp.playerId)
@@ -201,10 +246,34 @@ function opposingTeamId(match: Match, teamId: Id): Id {
   return match.teamAId === teamId ? match.teamBId : match.teamAId
 }
 
+/** Innings-scoped crease actions (swap, retire, retire-return) for an innings. */
+function inningsActions(inningsId: Id): MatchEvent[] {
+  return store
+    .get()
+    .matchEvents.filter(
+      (event) =>
+        event.inningsId === inningsId &&
+        (event.type === 'swap-strike' ||
+          event.type === 'retire' ||
+          event.type === 'retire-return'),
+    )
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+}
+
+/** Max balls one bowler may deliver in the match, from the quota in overs. */
+function maxBallsPerBowler(match: Match): number {
+  if (match.maxOversPerBowler != null) {
+    return match.maxOversPerBowler * match.ballsPerOver
+  }
+  if (match.oversPerInnings == null) return Number.POSITIVE_INFINITY
+  return Math.ceil(match.oversPerInnings / 5) * match.ballsPerOver
+}
+
 /**
- * Reduce one innings to its live state. For a chase innings the target is
- * derived from the first innings' current total, so the chase metrics stay
- * correct as balls are recorded.
+ * Reduce one innings to its live state under the match rules. The chase target
+ * honours a DLS-style revised target when recorded, otherwise it is the first
+ * innings' current total plus one. Super-over innings chase one over with the
+ * preceding super-over total plus one.
  */
 function reduceInnings(inningsId: Id): InningsState {
   const data = store.get()
@@ -214,79 +283,271 @@ function reduceInnings(inningsId: Id): InningsState {
   const match = data.matches.find((m) => m.id === innings.matchId)
   if (!match) throw new ServiceError('Match not found for innings', 'not-found')
 
+  const rules = {
+    ballsPerOver: match.ballsPerOver,
+    wideBallReBowl: match.wideBallReBowl,
+    actions: inningsActions(inningsId),
+  }
+
+  let oversLimit: number | null = match.oversPerInnings
   let targetRuns: number | null = null
-  if (innings.battingOrder === 2) {
+
+  if (innings.kind === 'super-over') {
+    oversLimit = 1
+    const prior = data.innings
+      .filter(
+        (i) =>
+          i.matchId === match.id &&
+          i.kind === 'super-over' &&
+          i.battingOrder < innings.battingOrder,
+      )
+      .sort((a, b) => b.battingOrder - a.battingOrder)[0]
+    if (prior)
+      targetRuns =
+        reduce(inningsEvents(prior.id), { ...rules, oversLimit: 1 }).runs + 1
+  } else if (innings.battingOrder === 2 && match.inningsPerSide === 2) {
     const first = data.innings.find(
-      (i) => i.matchId === match.id && i.battingOrder === 1,
+      (i) =>
+        i.matchId === match.id && i.kind === 'innings' && i.battingOrder === 1,
     )
     if (first) {
-      const firstState = reduce(inningsEvents(first.id), {
-        oversLimit: match.oversLimit,
-      })
-      targetRuns = firstState.runs + 1
+      const firstState = reduce(inningsEvents(first.id), { ...rules })
+      targetRuns = innings.revisedTargetRuns ?? firstState.runs + 1
     }
   }
 
   return reduce(inningsEvents(inningsId), {
-    oversLimit: match.oversLimit,
+    oversLimit,
     targetRuns,
+    ...rules,
   })
 }
 
+/** The innings currently being scored: the first incomplete one, if any. */
+function activeInningsId(matchId: Id): {
+  inningsId: Id | null
+  complete: boolean
+} {
+  const data = store.get()
+  const entries = data.innings
+    .filter((i) => i.matchId === matchId)
+    .sort((a, b) => a.battingOrder - b.battingOrder)
+  if (entries.length === 0) return { inningsId: null, complete: true }
+  for (const innings of entries) {
+    if (!reduceInnings(innings.id).isComplete) {
+      return { inningsId: innings.id, complete: false }
+    }
+  }
+  return { inningsId: entries[entries.length - 1].id, complete: true }
+}
+
+function addMatchEvent(
+  matchId: Id,
+  type: MatchEvent['type'],
+  message: string,
+  options: {
+    inningsId?: Id
+    payload?: MatchEvent['payload']
+    at?: string
+    byUserId?: Id
+  } = {},
+): MatchEvent {
+  const event: MatchEvent = {
+    id: nextId('me'),
+    matchId,
+    type,
+    message,
+    ...(options.inningsId ? { inningsId: options.inningsId } : {}),
+    ...(options.payload ? { payload: options.payload } : {}),
+    createdAt: options.at ?? nowIso(),
+    ...(options.byUserId !== undefined
+      ? { createdByUserId: options.byUserId }
+      : { createdByUserId: currentActorId() }),
+  }
+  store.get().matchEvents.push(event)
+  return event
+}
+
+let matchAuditCounter = 0
+
+function addMatchAudit(
+  matchId: Id,
+  kind: MatchAuditKind,
+  summary: string,
+  options: { detail?: string; at?: string; byUserId?: Id } = {},
+): MatchAuditEntry {
+  matchAuditCounter += 1
+  const entry: MatchAuditEntry = {
+    id: `audit-${matchId}-${Date.now()}-${matchAuditCounter}`,
+    orgId: orgId(),
+    matchId,
+    kind,
+    summary,
+    ...(options.detail ? { detail: options.detail } : {}),
+    at: options.at ?? nowIso(),
+    ...(options.byUserId !== undefined
+      ? { byUserId: options.byUserId }
+      : { byUserId: currentActorId() }),
+  }
+  store.get().matchAudit.push(entry)
+  return entry
+}
+
 /**
- * Keeps match status in step with the innings data: a live match whose every
- * innings is complete becomes 'completed' (publishing a result notification),
- * and an undo that reopens an innings flips it back to 'live'. Matches in
- * other seeded states are left alone.
+ * Keeps match status and derived result fields in step with the innings data:
+ *
+ * - first innings complete → "innings break";
+ * - final innings complete → "completed" with the result block derived
+ *   (no notification is sent; publishing is an explicit action);
+ * - a tied chase with super overs enabled stays live until the super over is
+ *   started and completed;
+ * - an undo that reopens an innings flips the match back to live.
  */
 function syncMatchStatus(matchId: Id): void {
   const data = store.get()
   const match = data.matches.find((m) => m.id === matchId)
   if (!match) return
-  const entries = data.innings
-    .filter((i) => i.matchId === matchId)
+  const main = data.innings
+    .filter((i) => i.matchId === matchId && i.kind === 'innings')
     .sort((a, b) => a.battingOrder - b.battingOrder)
     .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
-  if (entries.length === 0) return
-  const allComplete = entries.every((entry) => entry.state.isComplete)
-  if (allComplete && entries.length >= 2 && match.status === 'live') {
-    match.status = 'completed'
-    const label = `${teamName(match.teamAId)} v ${teamName(match.teamBId)}`
-    const result = computeMatchResult(match, entries, teamName)
-    pushNotification({
-      type: 'result-published',
-      title: 'Result published',
-      body: `${label}: ${result?.description ?? 'match completed'}.`,
-      entityType: 'match',
-      entityId: match.id,
-      actorUserId: currentActorId(),
-      createdAt: nowIso(),
-    })
-    logActivity({
-      actorUserId: currentActorId(),
-      action: 'match.updated',
-      entityType: 'match',
-      entityId: match.id,
-      entityLabel: `${label} — result published`,
-      createdAt: nowIso(),
-    })
-  } else if (!allComplete && match.status === 'completed') {
-    match.status = 'live'
+  if (main.length === 0) return
+
+  const allComplete = main.every((entry) => entry.state.isComplete)
+
+  if (!allComplete) {
+    const firstDone = main[0]?.state.isComplete === true
+    const secondPending = main.length >= 2 && !main[1].state.isComplete
+    if (firstDone && secondPending) {
+      if (match.status === 'live') match.status = 'innings-break'
+    } else if (
+      match.status === 'innings-break' ||
+      match.status === 'completed'
+    ) {
+      match.status = 'live'
+    }
+    return
   }
+
+  // Every main innings is complete.
+  const first = main[0]
+  const second = main[main.length - 1]
+  if (!first || !second) return
+  const isTie = first.state.runs === second.state.runs
+
+  const superOvers = data.innings
+    .filter((i) => i.matchId === matchId && i.kind === 'super-over')
+    .sort((a, b) => a.battingOrder - b.battingOrder)
+    .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
+
+  if (superOvers.length > 0) {
+    if (superOvers.every((entry) => entry.state.isComplete)) {
+      completeMatch(match, first, second, superOvers)
+    } else if (match.status !== 'live') {
+      match.status = 'live'
+    }
+    return
+  }
+
+  if (isTie && match.superOverEnabled && match.status === 'live') {
+    // Wait for the super over to be started; flag the situation once.
+    const flagged = data.matchEvents.some(
+      (event) =>
+        event.matchId === matchId &&
+        event.type === 'note' &&
+        event.message.includes('Super Over'),
+    )
+    if (!flagged) {
+      addMatchEvent(
+        matchId,
+        'note',
+        'Match tied — a Super Over will decide it.',
+      )
+    }
+    return
+  }
+
+  completeMatch(match, first, second, [])
 }
+
+function wicketsInHand(match: Match, wickets: number): number {
+  return Math.max(0, ALL_OUT_WICKETS - wickets)
+}
+
+/**
+ * Write the derived result block onto a completed match and record the audit
+ * entry. Super-over results take precedence when super-over innings exist.
+ */
+function completeMatch(
+  match: Match,
+  first: { innings: Innings; state: InningsState },
+  second: { innings: Innings; state: InningsState },
+  superOvers: { innings: Innings; state: InningsState }[],
+): void {
+  if (match.status === 'completed') {
+    // Already completed — keep any manual result overrides intact.
+    return
+  }
+  match.status = 'completed'
+
+  if (superOvers.length >= 2) {
+    const [ra, rb] = superOvers
+    if (ra && rb && ra.state.runs !== rb.state.runs) {
+      const winnerState = ra.state.runs > rb.state.runs ? ra : rb
+      const loserState = ra.state.runs > rb.state.runs ? rb : ra
+      const margin = winnerState.state.runs - loserState.state.runs
+      match.resultType = 'super-over'
+      match.winnerTeamId = winnerState.innings.teamId
+      match.resultMargin = margin
+      match.resultText = `${teamName(winnerState.innings.teamId)} won by ${margin} ${margin === 1 ? 'run' : 'runs'} (Super Over)`
+    } else {
+      match.resultType = 'tie'
+      match.winnerTeamId = undefined
+      match.resultText = 'Match tied — the Super Over was level too.'
+    }
+  } else if (second.state.runs > first.state.runs) {
+    const margin = wicketsInHand(match, second.state.wickets)
+    match.resultType = 'won-wickets'
+    match.winnerTeamId = second.innings.teamId
+    match.resultMargin = margin
+    match.resultText = `${teamName(second.innings.teamId)} won by ${margin} ${margin === 1 ? 'wicket' : 'wickets'}`
+  } else if (first.state.runs > second.state.runs) {
+    const margin = first.state.runs - second.state.runs
+    match.resultType = 'won-runs'
+    match.winnerTeamId = first.innings.teamId
+    match.resultMargin = margin
+    match.resultText = `${teamName(first.innings.teamId)} won by ${margin} ${margin === 1 ? 'run' : 'runs'}`
+  } else {
+    match.resultType = 'tie'
+    match.winnerTeamId = undefined
+    match.resultText = 'Match tied'
+  }
+
+  match.updatedAt = nowIso()
+  addMatchAudit(
+    match.id,
+    'status-changed',
+    `Match completed — ${match.resultText}`,
+  )
+}
+
+const ALL_OUT_WICKETS = 10
 
 function statusRank(status: MatchStatus): number {
   switch (status) {
     case 'live':
+    case 'innings-break':
       return 0
-    case 'upcoming':
+    case 'toss-done':
       return 1
-    case 'completed':
+    case 'scheduled':
       return 2
-    case 'no-result':
+    case 'completed':
       return 3
     case 'abandoned':
       return 4
+    case 'cancelled':
+      return 5
   }
 }
 
@@ -418,13 +679,28 @@ function createAuth(): AuthApi {
 // Matches
 // ---------------------------------------------------------------------------
 
-const ALL_OUT_WICKETS = 10
-
 function computeMatchResult(
   match: Match,
   entries: { innings: Innings; state: InningsState }[],
   nameOf: (teamId: Id) => string,
 ): MatchResult | undefined {
+  // A recorded result block always wins over derivation.
+  if (match.resultText) {
+    return {
+      winnerTeamId: match.winnerTeamId ?? null,
+      isTie: match.resultType === 'tie' || match.resultType === 'no-result',
+      description: match.resultText,
+    }
+  }
+  if (match.status === 'abandoned') {
+    return {
+      winnerTeamId: null,
+      isTie: true,
+      description: match.abandonReason
+        ? `Abandoned — ${match.abandonReason}`
+        : 'Abandoned',
+    }
+  }
   if (match.status !== 'completed' || entries.length < 2) return undefined
   const ordered = [...entries].sort(
     (a, b) => a.innings.battingOrder - b.innings.battingOrder,
@@ -434,64 +710,101 @@ function computeMatchResult(
   if (!first.state.isComplete || !second.state.isComplete) return undefined
 
   if (second.state.runs > first.state.runs) {
-    const wicketsInHand = Math.max(0, ALL_OUT_WICKETS - second.state.wickets)
-    const unit = wicketsInHand === 1 ? 'wicket' : 'wickets'
+    const margin = wicketsInHand(match, second.state.wickets)
     return {
       winnerTeamId: second.innings.teamId,
       isTie: false,
-      description: `${nameOf(second.innings.teamId)} won by ${wicketsInHand} ${unit}`,
+      description: `${nameOf(second.innings.teamId)} won by ${margin} ${margin === 1 ? 'wicket' : 'wickets'}`,
     }
   }
   if (first.state.runs > second.state.runs) {
     const margin = first.state.runs - second.state.runs
-    const unit = margin === 1 ? 'run' : 'runs'
     return {
       winnerTeamId: first.innings.teamId,
       isTie: false,
-      description: `${nameOf(first.innings.teamId)} won by ${margin} ${unit}`,
+      description: `${nameOf(first.innings.teamId)} won by ${margin} ${margin === 1 ? 'run' : 'runs'}`,
     }
   }
   return { winnerTeamId: null, isTie: true, description: 'Match tied' }
 }
 
-function toSummary(match: Match): MatchSummary {
-  const summary: MatchSummary = {
-    match,
-    teamA: requireTeam(match.teamAId),
-    teamB: requireTeam(match.teamBId),
+function matchScores(match: Match): InningsScore[] | undefined {
+  if (
+    match.status !== 'live' &&
+    match.status !== 'innings-break' &&
+    match.status !== 'completed'
+  ) {
+    return undefined
   }
-  if (match.status === 'live' || match.status === 'completed') {
-    const entries = store
-      .get()
-      .innings.filter((innings) => innings.matchId === match.id)
-      .sort((a, b) => a.battingOrder - b.battingOrder)
-      .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
-    summary.scores = entries.map(({ innings, state }) => ({
+  const entries = store
+    .get()
+    .innings.filter((innings) => innings.matchId === match.id)
+    .sort((a, b) => a.battingOrder - b.battingOrder)
+  if (entries.length === 0) return undefined
+  return entries.map((innings) => {
+    const state = reduceInnings(innings.id)
+    return {
       inningsId: innings.id,
       teamId: innings.teamId,
       runs: state.runs,
       wickets: state.wickets,
       overs: state.overs,
       isComplete: state.isComplete,
-    }))
-    summary.result = computeMatchResult(match, entries, teamName)
+    }
+  })
+}
+
+function unsyncedBallCount(matchId: Id): number {
+  const data = store.get()
+  const inningsIds = new Set(
+    data.innings.filter((i) => i.matchId === matchId).map((i) => i.id),
+  )
+  return data.ballEvents.filter(
+    (event) =>
+      inningsIds.has(event.inningsId) &&
+      (event.syncState === 'offline' || event.syncState === 'pending'),
+  ).length
+}
+
+function toListItem(match: Match): MatchListItem {
+  const data = store.get()
+  const entries = data.innings
+    .filter(
+      (innings) => innings.matchId === match.id && innings.kind === 'innings',
+    )
+    .sort((a, b) => a.battingOrder - b.battingOrder)
+    .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
+
+  return {
+    match,
+    teamA: requireTeam(match.teamAId),
+    teamB: requireTeam(match.teamBId),
+    venue: data.venues.find((venue) => venue.id === match.venueId),
+    tournamentName: match.tournamentId
+      ? data.tournaments.find((t) => t.id === match.tournamentId)?.name
+      : undefined,
+    scores: matchScores(match),
+    result: computeMatchResult(match, entries, teamName),
+    unsyncedBalls: unsyncedBallCount(match.id),
+    scoringState: scoringStateFor(data, match),
   }
-  return summary
 }
 
 function toDetail(match: Match): MatchDetail {
   const data = store.get()
-  const xis = data.matchPlayers
+  const squad = data.matchPlayers
     .filter((mp) => mp.matchId === match.id)
     .sort((a, b) => {
       const teamOrder =
         (a.teamId === match.teamAId ? 0 : 1) -
         (b.teamId === match.teamAId ? 0 : 1)
       if (teamOrder !== 0) return teamOrder
+      const roleOrder = (a.role === 'xi' ? 0 : 1) - (b.role === 'xi' ? 0 : 1)
+      if (roleOrder !== 0) return roleOrder
       return (a.battingOrder ?? 99) - (b.battingOrder ?? 99)
     })
 
-  const playerIds = new Set(xis.map((mp) => mp.playerId))
+  const playerIds = new Set(squad.map((mp) => mp.playerId))
 
   const innings = data.innings
     .filter((innings) => innings.matchId === match.id)
@@ -503,6 +816,11 @@ function toDetail(match: Match): MatchDetail {
       const current = computeCurrentBatters(
         activeEvents,
         startingXI(match.id, innings.teamId),
+        {
+          ballsPerOver: match.ballsPerOver,
+          wideBallReBowl: match.wideBallReBowl,
+          actions: inningsActions(innings.id),
+        },
       )
       return {
         innings,
@@ -515,47 +833,218 @@ function toDetail(match: Match): MatchDetail {
       }
     })
 
+  const officialIds = new Set<Id>()
+  for (const id of [
+    ...match.scorerUserIds,
+    match.umpire1Id,
+    match.umpire2Id,
+    match.thirdUmpireId,
+    match.matchRefereeId,
+  ]) {
+    if (id) officialIds.add(id)
+  }
+
+  const mainEntries = innings
+    .filter((entry) => entry.innings.kind === 'innings')
+    .map((entry) => ({ innings: entry.innings, state: entry.state }))
+
   return {
     match,
     teamA: requireTeam(match.teamAId),
     teamB: requireTeam(match.teamBId),
+    venue: data.venues.find((venue) => venue.id === match.venueId),
     tournament: match.tournamentId
       ? data.tournaments.find((t) => t.id === match.tournamentId)
       : undefined,
-    xis,
+    squad,
     innings,
-    result: computeMatchResult(match, innings, teamName),
+    result: computeMatchResult(match, mainEntries, teamName),
     events: data.matchEvents
       .filter((event) => event.matchId === match.id)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    audit: data.matchAudit
+      .filter((entry) => entry.matchId === match.id)
+      .sort((a, b) => b.at.localeCompare(a.at)),
     players: data.players.filter((player) => playerIds.has(player.id)),
+    officials: [...officialIds]
+      .map((id): OrgUser | undefined => {
+        const user = data.users.find((u) => u.id === id)
+        if (!user) return undefined
+        return {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role:
+            data.orgMembers.find((member) => member.userId === user.id)?.role ??
+            'viewer',
+        }
+      })
+      .filter((official): official is OrgUser => Boolean(official)),
   }
 }
 
-function validateMatchShape(
-  input: Pick<
-    MatchInput,
-    'teamAId' | 'teamBId' | 'venue' | 'startsAt' | 'format' | 'oversLimit'
-  > & { tournamentId?: Id; scorerUserId?: Id },
+// ---------------------------------------------------------------------------
+// Match definition helpers
+// ---------------------------------------------------------------------------
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/
+
+function requireVenue(venueId: Id): Venue {
+  const venue = store.get().venues.find((v) => v.id === venueId)
+  if (!venue) throw new ServiceError(`Venue not found: ${venueId}`, 'not-found')
+  return venue
+}
+
+/** Generate a unique public slug from the two teams and the match date. */
+function generatePublicSlug(teamAId: Id, teamBId: Id, date: string): string {
+  const shortOf = (teamId: Id) => requireTeam(teamId).shortName.toLowerCase()
+  const [, month, day] = date.split('-')
+  const monthName = MONTH_NAMES[Number(month) - 1] ?? 'xxx'
+  const base = `${shortOf(teamAId)}-vs-${shortOf(teamBId)}-${day}-${monthName}`
+  const existing = new Set(store.get().matches.map((m) => m.publicSlug))
+  if (!existing.has(base)) return base
+  let suffix = 2
+  while (existing.has(`${base}-${suffix}`)) suffix += 1
+  return `${base}-${suffix}`
+}
+
+/** Suggest the next fixture number within a tournament. */
+function suggestMatchNumber(tournamentId: Id): number {
+  const numbers = store
+    .get()
+    .matches.filter((m) => m.tournamentId === tournamentId && !m.isDraft)
+    .map((m) => m.matchNumber ?? 0)
+  return numbers.length > 0 ? Math.max(...numbers) + 1 : 1
+}
+
+function validateScorers(scorerUserIds: Id[], required: boolean): void {
+  const unique = [...new Set(scorerUserIds)]
+  if (required && unique.length === 0) {
+    throw new ServiceError(
+      'Assign at least one scorer before finalising the match.',
+      'validation',
+    )
+  }
+  if (unique.length > 3) {
+    throw new ServiceError(
+      'A match can have at most three scorers.',
+      'validation',
+    )
+  }
+  for (const userId of unique) {
+    if (!store.get().users.some((u) => u.id === userId)) {
+      throw new ServiceError(`Scorer not found: ${userId}`, 'not-found')
+    }
+  }
+}
+
+function validateXv(xv: XvInput): void {
+  const team = requireTeam(xv.teamId)
+  if (xv.xi.length !== 11) {
+    throw new ServiceError(
+      `${team.name} needs exactly 11 players in the XI.`,
+      'validation',
+    )
+  }
+  if ((xv.substitutes?.length ?? 0) > 5) {
+    throw new ServiceError(
+      `${team.name} can carry at most five substitutes.`,
+      'validation',
+    )
+  }
+  const seen = new Set<Id>()
+  for (const entry of [...xv.xi, ...(xv.substitutes ?? [])]) {
+    if (seen.has(entry.playerId)) {
+      throw new ServiceError(
+        'A player can only be listed once per squad.',
+        'validation',
+      )
+    }
+    seen.add(entry.playerId)
+    if (!store.get().players.some((p) => p.id === entry.playerId)) {
+      throw new ServiceError(`Player not found: ${entry.playerId}`, 'not-found')
+    }
+  }
+}
+
+/**
+ * Validate a draft payload. Drafts are work-in-progress, so squads and scorers
+ * are only enforced when `finalize` is set; everything needed to schedule the
+ * fixture is always checked.
+ */
+function validateDraftInput(
+  input: MatchDraftInput,
+  options: { finalize: boolean },
 ): void {
   if (input.teamAId === input.teamBId) {
     throw new ServiceError('A match needs two different teams.', 'validation')
   }
   requireTeam(input.teamAId)
   requireTeam(input.teamBId)
-  requireText(input.venue, 'Venue')
-  if (!input.startsAt || Number.isNaN(Date.parse(input.startsAt))) {
-    throw new ServiceError('Start date and time is required.', 'validation')
+  requireVenue(input.venueId)
+
+  if (!DATE_PATTERN.test(input.date ?? '')) {
+    throw new ServiceError('Match date must be YYYY-MM-DD.', 'validation')
   }
+  if (!TIME_PATTERN.test(input.startTime ?? '')) {
+    throw new ServiceError('Start time must be HH:MM.', 'validation')
+  }
+  if (!isValidTimeZone(input.timezone ?? '')) {
+    throw new ServiceError(`Unknown timezone: ${input.timezone}`, 'validation')
+  }
+  try {
+    zonedWallTimeToIso(input.date, input.startTime, input.timezone)
+  } catch {
+    throw new ServiceError('Invalid match date or time.', 'validation')
+  }
+
   if (!(MATCH_FORMATS as readonly string[]).includes(input.format)) {
     throw new ServiceError('Unknown match format.', 'validation')
   }
   if (
-    input.oversLimit != null &&
-    (!Number.isInteger(input.oversLimit) || input.oversLimit <= 0)
+    input.oversPerInnings != null &&
+    (!Number.isInteger(input.oversPerInnings) || input.oversPerInnings <= 0)
   ) {
     throw new ServiceError(
-      'Overs limit must be a positive whole number.',
+      'Overs per innings must be a positive whole number.',
+      'validation',
+    )
+  }
+  if (
+    !Number.isInteger(input.ballsPerOver) ||
+    input.ballsPerOver < 4 ||
+    input.ballsPerOver > 10
+  ) {
+    throw new ServiceError(
+      'Balls per over must be a whole number between 4 and 10.',
+      'validation',
+    )
+  }
+  if (
+    input.maxOversPerBowler != null &&
+    (!Number.isInteger(input.maxOversPerBowler) || input.maxOversPerBowler <= 0)
+  ) {
+    throw new ServiceError(
+      'Max overs per bowler must be a positive whole number.',
+      'validation',
+    )
+  }
+  if (
+    input.powerplayOvers != null &&
+    (!Number.isInteger(input.powerplayOvers) || input.powerplayOvers <= 0)
+  ) {
+    throw new ServiceError(
+      'Powerplay overs must be a positive whole number.',
+      'validation',
+    )
+  }
+  if (input.inningsPerSide !== 1 && input.inningsPerSide !== 2) {
+    throw new ServiceError('Innings per side must be 1 or 2.', 'validation')
+  }
+  if (input.pitchNotes && input.pitchNotes.length > 200) {
+    throw new ServiceError(
+      'Pitch notes must be 200 characters or fewer.',
       'validation',
     )
   }
@@ -567,12 +1056,120 @@ function validateMatchShape(
       throw new ServiceError('Tournament not found.', 'not-found')
     }
   }
-  if (input.scorerUserId) {
-    const scorer = store.get().users.find((u) => u.id === input.scorerUserId)
-    if (!scorer) {
-      throw new ServiceError('Scorer not found.', 'not-found')
+  for (const officialId of [
+    input.umpire1Id,
+    input.umpire2Id,
+    input.thirdUmpireId,
+    input.matchRefereeId,
+  ]) {
+    if (officialId && !store.get().users.some((u) => u.id === officialId)) {
+      throw new ServiceError(`Official not found: ${officialId}`, 'not-found')
     }
   }
+  validateScorers(input.scorerUserIds ?? [], options.finalize)
+  for (const xv of input.xis ?? []) validateXv(xv)
+}
+
+/** Project a stored match back into a draft input for merging and checks. */
+function draftInputOf(match: Match): MatchDraftInput {
+  const data = store.get()
+  const xis = [match.teamAId, match.teamBId].map((teamId) => {
+    const rows = data.matchPlayers.filter(
+      (mp) => mp.matchId === match.id && mp.teamId === teamId,
+    )
+    return {
+      teamId,
+      xi: rows
+        .filter((mp) => mp.role === 'xi')
+        .sort((a, b) => (a.battingOrder ?? 99) - (b.battingOrder ?? 99))
+        .map((mp) => ({
+          playerId: mp.playerId,
+          isCaptain: mp.isCaptain,
+          isKeeper: mp.isKeeper,
+        })),
+      substitutes: rows
+        .filter((mp) => mp.role === 'substitute')
+        .map((mp) => ({ playerId: mp.playerId })),
+    }
+  })
+  return {
+    matchNumber: match.matchNumber,
+    tournamentId: match.tournamentId,
+    stage: match.stage,
+    round: match.round,
+    teamAId: match.teamAId,
+    teamBId: match.teamBId,
+    venueId: match.venueId,
+    pitchNotes: match.pitchNotes,
+    date: match.date,
+    startTime: match.startTime,
+    timezone: match.timezone,
+    format: match.format,
+    oversPerInnings: match.oversPerInnings,
+    ballsPerOver: match.ballsPerOver,
+    maxOversPerBowler: match.maxOversPerBowler,
+    powerplayOvers: match.powerplayOvers,
+    inningsPerSide: match.inningsPerSide,
+    dlsEnabled: match.dlsEnabled,
+    superOverEnabled: match.superOverEnabled,
+    freeHitOnNoBall: match.freeHitOnNoBall,
+    wideBallReBowl: match.wideBallReBowl,
+    umpire1Id: match.umpire1Id,
+    umpire2Id: match.umpire2Id,
+    thirdUmpireId: match.thirdUmpireId,
+    matchRefereeId: match.matchRefereeId,
+    scorerUserIds: [...match.scorerUserIds],
+    visibility: match.visibility,
+    notifyFollowers: match.notifyFollowers,
+    notes: match.notes,
+    xis,
+  }
+}
+
+/** Replace the squad rows for each listed team. */
+function applySquads(match: Match, xis: XvInput[]): void {
+  const data = store.get()
+  for (const xv of xis) {
+    for (let i = data.matchPlayers.length - 1; i >= 0; i -= 1) {
+      const row = data.matchPlayers[i]
+      if (row.matchId === match.id && row.teamId === xv.teamId) {
+        data.matchPlayers.splice(i, 1)
+      }
+    }
+    xv.xi.forEach((entry, index) => {
+      data.matchPlayers.push({
+        id: nextId('mp'),
+        matchId: match.id,
+        teamId: xv.teamId,
+        playerId: entry.playerId,
+        isCaptain: entry.isCaptain ?? false,
+        isKeeper: entry.isKeeper ?? false,
+        role: 'xi',
+        battingOrder: index + 1,
+      })
+    })
+    for (const sub of xv.substitutes ?? []) {
+      data.matchPlayers.push({
+        id: nextId('mp'),
+        matchId: match.id,
+        teamId: xv.teamId,
+        playerId: sub.playerId,
+        isCaptain: false,
+        isKeeper: false,
+        role: 'substitute',
+      })
+    }
+  }
+}
+
+/** The side batting first, from the toss when recorded, else team A. */
+function resolveBattingFirst(match: Match): Id {
+  if (match.tossWinnerTeamId && match.tossDecision) {
+    return match.tossDecision === 'bat'
+      ? match.tossWinnerTeamId
+      : opposingTeamId(match, match.tossWinnerTeamId)
+  }
+  return match.teamAId
 }
 
 function matchLabel(match: Match): string {
