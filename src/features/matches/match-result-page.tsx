@@ -1,7 +1,10 @@
+import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { useForm } from 'react-hook-form'
 import { Link, useParams } from 'react-router'
+import { z } from 'zod'
 
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -43,6 +46,29 @@ function formatMargin(margin: number, resultType?: ResultType): string {
   return unit ? `${margin} ${unit}` : String(margin)
 }
 
+const resultEditorSchema = z
+  .object({
+    resultText: z.string().trim().min(1, 'Result text is required.'),
+    winner: z.string(),
+    margin: z.string(),
+    resultType: z.string(),
+    playerOfMatch: z.string(),
+  })
+  .superRefine((values, ctx) => {
+    if (values.margin !== '') {
+      const parsed = Number(values.margin)
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['margin'],
+          message: 'Margin must be zero or more.',
+        })
+      }
+    }
+  })
+
+type ResultEditorValues = z.infer<typeof resultEditorSchema>
+
 function ResultEditor({
   detail,
   onPublished,
@@ -56,29 +82,28 @@ function ResultEditor({
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
-  const [resultText, setResultText] = useState(
-    match.resultText ?? result?.description ?? '',
-  )
-  const [winner, setWinner] = useState(match.winnerTeamId ?? '')
-  const [margin, setMargin] = useState(
-    match.resultMargin == null ? '' : String(match.resultMargin),
-  )
-  const [resultType, setResultType] = useState(match.resultType ?? '')
-  const [playerOfMatch, setPlayerOfMatch] = useState(
-    match.playerOfMatchId ?? '',
-  )
+  const {
+    setValue,
+    getValues,
+    watch,
+    trigger,
+    formState: { errors },
+  } = useForm<ResultEditorValues>({
+    resolver: zodResolver(resultEditorSchema),
+    mode: 'onTouched',
+    defaultValues: {
+      resultText: match.resultText ?? result?.description ?? '',
+      winner: match.winnerTeamId ?? '',
+      margin: match.resultMargin == null ? '' : String(match.resultMargin),
+      resultType: match.resultType ?? '',
+      playerOfMatch: match.playerOfMatchId ?? '',
+    },
+  })
+  const values = watch()
 
   const publishMutation = useMutation({
-    mutationFn: () => {
-      const input: PublishResultInput = {
-        resultText: resultText.trim(),
-        winnerTeamId: winner,
-        playerOfMatchId: playerOfMatch,
-        ...(resultType ? { resultType: resultType as ResultType } : {}),
-        ...(margin !== '' ? { resultMargin: Number(margin) } : {}),
-      }
-      return getServices().matches.publishResult(match.id, input)
-    },
+    mutationFn: (input: PublishResultInput) =>
+      getServices().matches.publishResult(match.id, input),
     onSuccess: (updated) => {
       queryClient.setQueryData<MatchDetail>(['match', match.id], (old) =>
         old ? { ...old, match: updated } : old,
@@ -103,6 +128,23 @@ function ResultEditor({
       }),
   })
 
+  const publish = async () => {
+    const valid = await trigger(['resultText', 'margin'])
+    if (!valid) return
+    const current = getValues()
+    publishMutation.mutate({
+      resultText: current.resultText.trim(),
+      winnerTeamId: current.winner,
+      playerOfMatchId: current.playerOfMatch,
+      ...(current.resultType
+        ? { resultType: current.resultType as ResultType }
+        : {}),
+      ...(current.margin !== ''
+        ? { resultMargin: Number(current.margin) }
+        : {}),
+    })
+  }
+
   return (
     <Card>
       <CardContent className="flex flex-col gap-4 p-5">
@@ -120,21 +162,34 @@ function ResultEditor({
           <textarea
             id="result-text"
             rows={2}
-            value={resultText}
-            onChange={(event) => setResultText(event.target.value)}
-            className="w-full rounded-control border border-input-border bg-surface px-3 py-2 text-body text-foreground transition-colors placeholder:text-muted"
+            value={values.resultText}
+            onChange={(event) =>
+              setValue('resultText', event.target.value, {
+                shouldDirty: true,
+              })
+            }
+            aria-invalid={errors.resultText ? true : undefined}
+            className="w-full rounded-control border bg-surface px-3 py-2 text-body text-foreground transition-colors placeholder:text-muted aria-invalid:border-danger border-input-border"
             placeholder="e.g. Titans CC won by 15 runs"
           />
-          <p className="text-caption text-muted">
-            Shown on the public match card once published.
-          </p>
+          {errors.resultText?.message ? (
+            <p role="alert" className="text-caption text-danger">
+              {errors.resultText.message}
+            </p>
+          ) : (
+            <p className="text-caption text-muted">
+              Shown on the public match card once published.
+            </p>
+          )}
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Select
             label="Winner"
-            value={winner}
-            onValueChange={(value) => setWinner(value)}
+            value={values.winner}
+            onValueChange={(value) =>
+              setValue('winner', value, { shouldDirty: true })
+            }
             options={[
               { value: '', label: 'No winner (tie or no result)' },
               { value: teamA.id, label: teamA.name },
@@ -143,8 +198,10 @@ function ResultEditor({
           />
           <Select
             label="Result type"
-            value={resultType}
-            onValueChange={(value) => setResultType(value)}
+            value={values.resultType}
+            onValueChange={(value) =>
+              setValue('resultType', value, { shouldDirty: true })
+            }
             options={RESULT_TYPE_OPTIONS}
           />
           <Input
@@ -152,14 +209,19 @@ function ResultEditor({
             type="number"
             min={0}
             hint="Runs, wickets or innings depending on the result type."
-            value={margin}
-            onChange={(event) => setMargin(event.target.value)}
-            disabled={winner === ''}
+            value={values.margin}
+            onChange={(event) =>
+              setValue('margin', event.target.value, { shouldDirty: true })
+            }
+            disabled={values.winner === ''}
+            error={errors.margin?.message}
           />
           <Select
             label="Player of the match"
-            value={playerOfMatch}
-            onValueChange={(value) => setPlayerOfMatch(value)}
+            value={values.playerOfMatch}
+            onValueChange={(value) =>
+              setValue('playerOfMatch', value, { shouldDirty: true })
+            }
             options={[
               { value: '', label: 'Not awarded' },
               ...players.map((player) => ({
@@ -178,8 +240,10 @@ function ResultEditor({
 
         <div className="flex flex-wrap gap-2">
           <Button
-            disabled={publishMutation.isPending || resultText.trim() === ''}
-            onClick={() => publishMutation.mutate()}
+            disabled={
+              publishMutation.isPending || values.resultText.trim() === ''
+            }
+            onClick={() => void publish()}
           >
             {publishMutation.isPending
               ? 'Publishing…'

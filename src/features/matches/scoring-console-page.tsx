@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/dialog'
 import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
+import { ReasonDialog } from '@/components/ui/reason-dialog'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
@@ -101,6 +102,8 @@ export function ScoringConsolePage() {
   const [retireReason, setRetireReason] = useState('')
   const [interruptReason, setInterruptReason] = useState('')
   const [interruptTarget, setInterruptTarget] = useState('')
+  const [interruptDialogOpen, setInterruptDialogOpen] = useState(false)
+  const [superOverDialogOpen, setSuperOverDialogOpen] = useState(false)
 
   const {
     data: ctx,
@@ -343,6 +346,7 @@ export function ScoringConsolePage() {
       applyContext(next)
       setInterruptReason('')
       setInterruptTarget('')
+      setInterruptDialogOpen(false)
       toast({ title: 'Interruption recorded', variant: 'success' })
     },
     onError: toastError('Could not record interruption'),
@@ -360,6 +364,7 @@ export function ScoringConsolePage() {
   const superOverMutation = useMutation({
     mutationFn: () => getServices().matches.startSuperOver(matchId ?? ''),
     onSuccess: () => {
+      setSuperOverDialogOpen(false)
       void queryClient.invalidateQueries({
         queryKey: ['scoring-context', matchId],
       })
@@ -513,19 +518,7 @@ export function ScoringConsolePage() {
                     Sync now
                   </Button>
                 </div>
-              ) : null}
-
-              {scoringState === 'locked' ? (
-                <div className="rounded-control border border-border bg-divider px-3 py-2">
-                  <p className="text-caption font-medium text-foreground">
-                    {match.status === 'completed'
-                      ? 'Locked — scoring is closed for this completed match. Ball corrections remain available.'
-                      : 'Locked — an innings break is in progress. Scoring resumes with the next innings.'}
-                  </p>
-                </div>
-              ) : null}
-
-              {scoringState === 'no-scorer' ? (
+              ) : scoringState === 'no-scorer' ? (
                 <div className="flex flex-wrap items-center gap-2 rounded-control border border-warning/40 bg-warning/10 px-3 py-2">
                   <p className="text-caption font-medium text-foreground">
                     Needs review — no scorer is assigned to this match.
@@ -539,6 +532,14 @@ export function ScoringConsolePage() {
                   >
                     Assign scorers
                   </Link>
+                </div>
+              ) : scoringState === 'locked' ? (
+                <div className="rounded-control border border-border bg-divider px-3 py-2">
+                  <p className="text-caption font-medium text-foreground">
+                    {match.status === 'completed'
+                      ? 'Locked — scoring is closed for this completed match. Ball corrections remain available.'
+                      : 'Locked — an innings break is in progress. Scoring resumes with the next innings.'}
+                  </p>
                 </div>
               ) : null}
 
@@ -563,7 +564,7 @@ export function ScoringConsolePage() {
                       size="sm"
                       variant="outline"
                       disabled={busy}
-                      onClick={() => superOverMutation.mutate()}
+                      onClick={() => setSuperOverDialogOpen(true)}
                     >
                       Start super over
                     </Button>
@@ -1029,32 +1030,12 @@ export function ScoringConsolePage() {
                 </Button>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <Input
-                  label="Interruption reason"
-                  placeholder="e.g. Rain break — 40 minutes"
-                  value={interruptReason}
-                  onChange={(event) => setInterruptReason(event.target.value)}
-                  disabled={busy || inningsComplete}
-                />
-                <Input
-                  label="Revised target (DLS, optional)"
-                  type="number"
-                  min={1}
-                  placeholder="Leave empty for a plain stoppage"
-                  value={interruptTarget}
-                  onChange={(event) => setInterruptTarget(event.target.value)}
-                  disabled={busy || inningsComplete}
-                />
-              </div>
               <div>
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={
-                    busy || inningsComplete || interruptReason.trim() === ''
-                  }
-                  onClick={() => interruptionMutation.mutate()}
+                  disabled={busy || inningsComplete}
+                  onClick={() => setInterruptDialogOpen(true)}
                 >
                   Record interruption
                 </Button>
@@ -1063,63 +1044,78 @@ export function ScoringConsolePage() {
           </Card>
 
           {voidTarget ? (
-            <Dialog
+            <ReasonDialog
               open
-              onOpenChange={(open) => {
-                if (!open && !voidBallMutation.isPending) setVoidTarget(null)
+              alert
+              title={`Void delivery ${voidTarget.label}`}
+              description={
+                <>
+                  The ball is kept for the audit trail but removed from the
+                  score. Token: {voidTarget.token}.
+                </>
+              }
+              reason={{
+                id: 'void-reason',
+                label: 'Reason',
+                placeholder: 'e.g. Scorer misread the call',
+                value: voidReason,
+                onChange: setVoidReason,
               }}
-            >
-              <DialogContent
-                role="alertdialog"
-                className="max-w-md"
-                onInteractOutside={(event) => {
-                  if (voidBallMutation.isPending) event.preventDefault()
-                }}
-              >
-                <DialogHeader>
-                  <DialogTitle>Void delivery {voidTarget.label}</DialogTitle>
-                  <DialogDescription>
-                    The ball is kept for the audit trail but removed from the
-                    score. Token: {voidTarget.token}.
-                  </DialogDescription>
-                </DialogHeader>
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="void-reason"
-                    className="text-caption font-medium text-foreground"
-                  >
-                    Reason
-                  </label>
-                  <textarea
-                    id="void-reason"
-                    rows={3}
-                    value={voidReason}
-                    onChange={(event) => setVoidReason(event.target.value)}
-                    className="w-full rounded-control border border-input-border bg-surface px-3 py-2 text-body text-foreground transition-colors placeholder:text-muted"
-                    placeholder="e.g. Scorer misread the call"
-                  />
-                </div>
-                <DialogFooter>
-                  <Button
-                    variant="outline"
-                    disabled={voidBallMutation.isPending}
-                    onClick={() => setVoidTarget(null)}
-                  >
-                    Back
-                  </Button>
-                  <Button
-                    variant="danger"
-                    disabled={
-                      voidBallMutation.isPending || voidReason.trim() === ''
-                    }
-                    onClick={() => voidBallMutation.mutate()}
-                  >
-                    Void ball
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+              confirmLabel="Void ball"
+              confirmVariant="danger"
+              cancelLabel="Back"
+              pending={voidBallMutation.isPending}
+              onConfirm={() => voidBallMutation.mutate()}
+              onClose={() => setVoidTarget(null)}
+            />
           ) : null}
+
+          <ReasonDialog
+            open={superOverDialogOpen}
+            onClose={() => setSuperOverDialogOpen(false)}
+            title="Start super over"
+            description="The scores are tied. A super over will decide the match — the innings cannot be reopened afterwards."
+            confirmLabel="Start super over"
+            pending={superOverMutation.isPending}
+            onConfirm={() => superOverMutation.mutate()}
+          />
+
+          <ReasonDialog
+            open={interruptDialogOpen}
+            onClose={() => {
+              if (!interruptionMutation.isPending) setInterruptDialogOpen(false)
+            }}
+            title="Record interruption"
+            description="Log a stoppage such as rain. Add a DLS revised target when play resumes under reduced conditions."
+            reason={{
+              id: 'interruption-reason',
+              label: 'Interruption reason',
+              placeholder: 'e.g. Rain break — 40 minutes',
+              value: interruptReason,
+              onChange: setInterruptReason,
+            }}
+            confirmLabel="Record interruption"
+            pending={interruptionMutation.isPending}
+            onConfirm={() => interruptionMutation.mutate()}
+          >
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor="interrupt-target"
+                className="text-caption font-medium text-foreground"
+              >
+                Revised target (DLS, optional)
+              </label>
+              <Input
+                id="interrupt-target"
+                type="number"
+                min={1}
+                placeholder="Leave empty for a plain stoppage"
+                value={interruptTarget}
+                onChange={(event) => setInterruptTarget(event.target.value)}
+                disabled={interruptionMutation.isPending}
+              />
+            </div>
+          </ReasonDialog>
 
           {editTarget ? (
             <Dialog
