@@ -17,8 +17,9 @@ export default defineConfig({
     css: true,
     // The demo services simulate 300-600ms latency and seed a large store;
     // the default 5s is too tight for the heaviest tests under parallel
-    // coverage instrumentation.
+    // coverage instrumentation. beforeAll hooks warm up lazy route modules.
     testTimeout: 15_000,
+    hookTimeout: 30_000,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],

@@ -5,7 +5,7 @@ import { getServices } from '@/services'
 
 import App from './App'
 
-const FIND_TIMEOUT = { timeout: 8000 }
+const FIND_TIMEOUT = { timeout: 10_000 }
 
 beforeAll(() => {
   // Radix overlays rely on pointer-capture and scroll APIs jsdom lacks.
@@ -21,6 +21,25 @@ beforeAll(async () => {
     email: 'smoke-test@example.com',
     password: 'demo1234',
   })
+  // Pre-load lazy route modules (mirrors router.tsx) so first renders skip
+  // transform costs and untested pages still get a load check.
+  await Promise.all([
+    import('@/features/dashboard/dashboard-page'),
+    import('@/features/matches/matches-page'),
+    import('@/features/matches/match-wizard-page'),
+    import('@/features/matches/match-detail-page'),
+    import('@/features/matches/match-result-page'),
+    import('@/features/matches/scoring-console-page'),
+    import('@/features/auth/forgot-password-page'),
+    import('@/features/teams/teams-page'),
+    import('@/features/teams/team-detail-page'),
+    import('@/features/players/players-page'),
+    import('@/features/players/player-detail-page'),
+    import('@/features/settings/settings-page'),
+    import('@/features/tournaments/tournaments-page'),
+    import('@/features/tournaments/tournament-detail-page'),
+    import('@/features/activity/activity-page'),
+  ])
 })
 
 async function expectRoute(path: string, heading: string) {

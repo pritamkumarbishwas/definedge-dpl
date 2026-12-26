@@ -11,10 +11,8 @@ import { HomePage } from '@/features/public/home-page'
 
 import { RedirectIfAuthed, RequireAuth } from './guards'
 
-// Route-level code splitting: each page becomes its own chunk so the initial
-// bundle stays lean. Shells, guards and the landing pages stay eager; everything
-// behind the shell chrome is lazy-loaded and rendered under the shells'
-// <Suspense> boundary.
+// Route-level code splitting keeps the entry bundle lean; lazy pages render
+// under the shells' <Suspense> boundary while their chunks load.
 const DashboardPage = lazy(() =>
   import('@/features/dashboard/dashboard-page').then((m) => ({
     default: m.DashboardPage,
