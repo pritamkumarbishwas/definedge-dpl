@@ -1429,10 +1429,7 @@ function WizardFlow({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
-            onClick={() => {
-              setErrors({})
-              setStep((prev) => Math.max(prev - 1, 0))
-            }}
+            onClick={() => goToStep(Math.max(step - 1, 0))}
             disabled={step === 0 || busy}
           >
             <ChevronLeft className="size-4" aria-hidden="true" />
@@ -1441,24 +1438,27 @@ function WizardFlow({
           {!editing ? (
             <Button
               variant="outline"
-              onClick={() => handleSubmit('draft')}
+              onClick={() => void submitWizard('draft')}
               disabled={busy}
             >
               Save as draft
             </Button>
           ) : null}
           {step < STEPS.length - 1 ? (
-            <Button onClick={handleNext} disabled={busy}>
+            <Button onClick={() => void handleNext()} disabled={busy}>
               Next
               <ChevronRight className="size-4" aria-hidden="true" />
             </Button>
           ) : null}
           {editing ? (
-            <Button onClick={() => handleSubmit('draft')} disabled={busy}>
+            <Button onClick={() => void submitWizard('draft')} disabled={busy}>
               Save changes
             </Button>
           ) : step === STEPS.length - 1 ? (
-            <Button onClick={() => handleSubmit('finalize')} disabled={busy}>
+            <Button
+              onClick={() => void submitWizard('finalize')}
+              disabled={busy}
+            >
               Create match
             </Button>
           ) : null}
