@@ -112,6 +112,7 @@ interface WizardState {
   matchRefereeId: string
   scorerUserIds: string[]
   notes: string
+  squads: SquadMap
 }
 
 type Errors = Record<string, string>
@@ -148,6 +149,7 @@ function initialState(timeZone: string): WizardState {
     matchRefereeId: '',
     scorerUserIds: [],
     notes: '',
+    squads: {},
   }
 }
 
@@ -157,6 +159,13 @@ const positiveWholeNumber = (message: string) =>
     const parsed = Number(value)
     return Number.isInteger(parsed) && parsed > 0
   }, message)
+
+const teamSquadSchema = z.object({
+  xi: z.array(z.string()),
+  bench: z.array(z.string()),
+  captainId: z.string(),
+  keeperId: z.string(),
+})
 
 const wizardSchema = z
   .object({
@@ -199,6 +208,7 @@ const wizardSchema = z
       .array(z.string())
       .max(3, 'A match can have at most three scorers.'),
     notes: z.string(),
+    squads: z.record(z.string(), teamSquadSchema),
   })
   .superRefine((values, ctx) => {
     if (values.teamAId && values.teamAId === values.teamBId) {
@@ -341,6 +351,7 @@ function stateFromMatch(match: Match, timeZone: string): WizardState {
     matchRefereeId: match.matchRefereeId ?? '',
     scorerUserIds: [...match.scorerUserIds],
     notes: match.notes ?? '',
+    squads: {},
   }
 }
 
@@ -420,7 +431,10 @@ function WizardFlow({
     resolver: zodResolver(wizardSchema),
     mode: 'onTouched',
     defaultValues: editing
-      ? stateFromMatch(editing.match, orgTimeZone)
+      ? {
+          ...stateFromMatch(editing.match, orgTimeZone),
+          squads: squadsFromDetail(editing),
+        }
       : initialState(orgTimeZone),
   })
   const state = watch()
@@ -428,9 +442,7 @@ function WizardFlow({
     () => ({ ...flattenFieldErrors(formErrors), ...submitErrors }),
     [formErrors, submitErrors],
   )
-  const [squads, setSquads] = useState<SquadMap>(() =>
-    editing ? squadsFromDetail(editing) : {},
-  )
+  const squads = state.squads
   const [venueDialogOpen, setVenueDialogOpen] = useState(false)
   const [venueName, setVenueName] = useState('')
   const [venueCity, setVenueCity] = useState('')
@@ -654,64 +666,67 @@ function WizardFlow({
   const changeTeam = (side: 'teamAId' | 'teamBId', teamId: string) => {
     const previousTeamId = state[side]
     if (previousTeamId && previousTeamId !== teamId) {
-      setSquads((prev) => {
-        const next = { ...prev }
-        delete next[previousTeamId]
-        return next
-      })
+      const nextSquads = { ...getValues('squads') }
+      delete nextSquads[previousTeamId]
+      setValue('squads', nextSquads, { shouldDirty: true })
     }
     patch({ [side]: teamId } as Partial<WizardState>)
   }
 
   const togglePlayer = (teamId: string, playerId: string) => {
-    setSquads((prev) => {
-      const squad = prev[teamId] ?? emptySquad()
-      const next: TeamSquad = {
-        ...squad,
-        xi: [...squad.xi],
-        bench: [...squad.bench],
-      }
-      if (next.xi.includes(playerId)) {
-        next.xi = next.xi.filter((id) => id !== playerId)
-        if (next.captainId === playerId) next.captainId = ''
-        if (next.keeperId === playerId) next.keeperId = ''
-      } else if (next.bench.includes(playerId)) {
-        next.bench = next.bench.filter((id) => id !== playerId)
-      } else if (next.xi.length < 11) {
-        next.xi.push(playerId)
-      } else if (next.bench.length < 4) {
-        next.bench.push(playerId)
-      } else {
-        return prev
-      }
-      return { ...prev, [teamId]: next }
-    })
+    const prev = getValues('squads')
+    const squad = prev[teamId] ?? emptySquad()
+    const next: TeamSquad = {
+      ...squad,
+      xi: [...squad.xi],
+      bench: [...squad.bench],
+    }
+    if (next.xi.includes(playerId)) {
+      next.xi = next.xi.filter((id) => id !== playerId)
+      if (next.captainId === playerId) next.captainId = ''
+      if (next.keeperId === playerId) next.keeperId = ''
+    } else if (next.bench.includes(playerId)) {
+      next.bench = next.bench.filter((id) => id !== playerId)
+    } else if (next.xi.length < 11) {
+      next.xi.push(playerId)
+    } else if (next.bench.length < 4) {
+      next.bench.push(playerId)
+    } else {
+      return
+    }
+    setValue('squads', { ...prev, [teamId]: next }, { shouldDirty: true })
   }
 
   const toggleCaptain = (teamId: string, playerId: string) => {
-    setSquads((prev) => {
-      const squad = prev[teamId] ?? emptySquad()
-      return {
+    const prev = getValues('squads')
+    const squad = prev[teamId] ?? emptySquad()
+    setValue(
+      'squads',
+      {
         ...prev,
         [teamId]: {
           ...squad,
           captainId: squad.captainId === playerId ? '' : playerId,
         },
-      }
-    })
+      },
+      { shouldDirty: true },
+    )
   }
 
   const toggleKeeper = (teamId: string, playerId: string) => {
-    setSquads((prev) => {
-      const squad = prev[teamId] ?? emptySquad()
-      return {
+    const prev = getValues('squads')
+    const squad = prev[teamId] ?? emptySquad()
+    setValue(
+      'squads',
+      {
         ...prev,
         [teamId]: {
           ...squad,
           keeperId: squad.keeperId === playerId ? '' : playerId,
         },
-      }
-    })
+      },
+      { shouldDirty: true },
+    )
   }
 
   const teamOptions = useMemo(
