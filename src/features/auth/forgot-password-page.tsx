@@ -115,6 +115,7 @@ function StepOne({ onSent }: { onSent: (identifier: string) => void }) {
             type="text"
             autoComplete="username"
             placeholder="you@club.com"
+            isRequired
             error={errors.identifier?.message}
             {...register('identifier')}
           />
@@ -144,6 +145,7 @@ function StepTwo({ identifier }: { identifier: string }) {
     formState: { errors },
   } = useForm<StepTwoValues>({
     resolver: zodResolver(stepTwoSchema),
+    mode: 'onTouched',
     defaultValues: { password: '', confirmPassword: '' },
   })
 
@@ -208,6 +210,7 @@ function StepTwo({ identifier }: { identifier: string }) {
               autoComplete="new-password"
               placeholder="••••••••"
               hint="At least 10 characters"
+              isRequired
               error={errors.password?.message}
               {...register('password')}
             />
@@ -225,6 +228,7 @@ function StepTwo({ identifier }: { identifier: string }) {
             type="password"
             autoComplete="new-password"
             placeholder="••••••••"
+            isRequired
             error={errors.confirmPassword?.message}
             {...register('confirmPassword')}
           />

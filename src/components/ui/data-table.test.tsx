@@ -128,6 +128,18 @@ describe('DataTable', () => {
     expect(bodyRows(table)[0][0]).toBe('Eshan')
   })
 
+  it('marks unsorted sortable columns with aria-sort none', () => {
+    renderTable()
+    const table = getTable()
+
+    expect(
+      within(table).getByRole('columnheader', { name: /Name/ }),
+    ).toHaveAttribute('aria-sort', 'none')
+    expect(
+      within(table).getByRole('columnheader', { name: /Score/ }),
+    ).toHaveAttribute('aria-sort', 'none')
+  })
+
   it('paginates forward and back', async () => {
     const user = userEvent.setup()
     renderTable()
