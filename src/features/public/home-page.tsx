@@ -6,7 +6,7 @@ import { buttonVariants } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
-import { getServices, type MatchSummary } from '@/services'
+import { getServices, type MatchListItem } from '@/services'
 
 import { MatchCard } from './match-card'
 
@@ -22,8 +22,14 @@ export function HomePage() {
   })
 
   const all = matches ?? []
-  const live = all.filter((entry) => entry.match.status === 'live')
-  const upcoming = all.filter((entry) => entry.match.status === 'upcoming')
+  const live = all.filter(
+    (entry) =>
+      entry.match.status === 'live' || entry.match.status === 'innings-break',
+  )
+  const upcoming = all.filter(
+    (entry) =>
+      entry.match.status === 'scheduled' || entry.match.status === 'toss-done',
+  )
   const results = all.filter((entry) => entry.match.status === 'completed')
 
   return (
@@ -94,7 +100,7 @@ function MatchSection({
   emptyDescription,
 }: {
   title: string
-  matches: MatchSummary[]
+  matches: MatchListItem[]
   liveBadge?: boolean
   emptyTitle: string
   emptyDescription?: string
@@ -119,8 +125,8 @@ function MatchSection({
         <EmptyState title={emptyTitle} description={emptyDescription} />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {matches.map((summary) => (
-            <MatchCard key={summary.match.id} summary={summary} />
+          {matches.map((entry) => (
+            <MatchCard key={entry.match.id} entry={entry} />
           ))}
         </div>
       )}

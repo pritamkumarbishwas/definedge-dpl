@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest'
 
 import { reduce } from '@/engine'
+import { zonedWallTimeToIso } from '@/lib/date'
 import { createSeedData } from '@/data/seed'
 
 const seed = createSeedData()
 
 function eventsFor(inningsId: string) {
   return seed.ballEvents.filter((event) => event.inningsId === inningsId)
+}
+
+function matchById(id: string) {
+  const match = seed.matches.find((candidate) => candidate.id === id)
+  if (!match) throw new Error(`Match not found: ${id}`)
+  return match
 }
 
 describe('seed data integrity', () => {
@@ -17,20 +24,40 @@ describe('seed data integrity', () => {
     expect(seed.teamPlayers).toHaveLength(60)
     expect(seed.users).toHaveLength(12)
     expect(seed.orgMembers).toHaveLength(12)
-    expect(seed.matches).toHaveLength(9)
+    expect(seed.venues).toHaveLength(2)
+    expect(seed.matches).toHaveLength(11)
     expect(seed.tournaments).toHaveLength(2)
   })
 
-  it('references valid teams and matches', () => {
+  it('references valid teams, venues, users and matches', () => {
     const teamIds = new Set(seed.teams.map((team) => team.id))
+    const venueIds = new Set(seed.venues.map((venue) => venue.id))
+    const userIds = new Set(seed.users.map((user) => user.id))
     const matchIds = new Set(seed.matches.map((match) => match.id))
 
     for (const match of seed.matches) {
       expect(teamIds.has(match.teamAId)).toBe(true)
       expect(teamIds.has(match.teamBId)).toBe(true)
+      expect(venueIds.has(match.venueId)).toBe(true)
+      for (const scorerId of match.scorerUserIds) {
+        expect(userIds.has(scorerId)).toBe(true)
+      }
+      for (const officialId of [
+        match.umpire1Id,
+        match.umpire2Id,
+        match.thirdUmpireId,
+        match.matchRefereeId,
+      ]) {
+        if (officialId) expect(userIds.has(officialId)).toBe(true)
+      }
     }
     for (const innings of seed.innings) {
       expect(matchIds.has(innings.matchId)).toBe(true)
+    }
+    for (const entry of seed.matchAudit) {
+      expect(matchIds.has(entry.matchId)).toBe(true)
+      expect(entry.summary).toBeTruthy()
+      expect(entry.at).toBeTruthy()
     }
   })
 
@@ -72,6 +99,175 @@ describe('M1 scoreline reproduction', () => {
     const state = reduce(eventsFor('match-m1-innings-1'), { oversLimit: 20 })
     const offBat = state.batting.reduce((sum, batter) => sum + batter.runs, 0)
     expect(offBat + state.extras.total).toBe(state.runs)
+  })
+})
+
+describe('v4 match schema seed', () => {
+  it('derives startsAt from date, startTime and timezone', () => {
+    const m1 = matchById('match-m1')
+    expect(m1.date).toBe('2026-12-24')
+    expect(m1.startTime).toBe('15:00')
+    expect(m1.timezone).toBe('Asia/Kolkata')
+    expect(m1.startsAt).toBe(
+      zonedWallTimeToIso('2026-12-24', '15:00', 'Asia/Kolkata'),
+    )
+  })
+
+  it('numbers tournament fixtures and keeps the two drafts', () => {
+    expect(matchById('match-m1').matchNumber).toBe(1)
+    expect(matchById('match-c3').matchNumber).toBe(2)
+    expect(matchById('match-u1').matchNumber).toBe(3)
+    expect(matchById('match-d1').matchNumber).toBe(4)
+
+    const drafts = seed.matches.filter((match) => match.isDraft)
+    expect(drafts.map((match) => match.id).sort()).toEqual([
+      'match-d1',
+      'match-d2',
+    ])
+    for (const draft of drafts) {
+      expect(draft.status).toBe('scheduled')
+      expect(draft.resultText).toBeUndefined()
+      expect(seed.innings.some((i) => i.matchId === draft.id)).toBe(false)
+    }
+  })
+
+  it('gives every match a unique public slug', () => {
+    const slugs = seed.matches.map((match) => match.publicSlug)
+    expect(new Set(slugs).size).toBe(slugs.length)
+    expect(matchById('match-m1').publicSlug).toBe('falcons-vs-titans-24-dec')
+  })
+
+  it('lists both squads as an XI of eleven plus one substitute', () => {
+    let withSquads = 0
+    for (const match of seed.matches) {
+      const rows = seed.matchPlayers.filter((row) => row.matchId === match.id)
+      if (rows.length === 0) continue
+      withSquads += 1
+      for (const teamId of [match.teamAId, match.teamBId]) {
+        const teamRows = rows.filter((row) => row.teamId === teamId)
+        expect(teamRows.filter((row) => row.role === 'xi')).toHaveLength(11)
+        expect(
+          teamRows.filter((row) => row.role === 'substitute'),
+        ).toHaveLength(1)
+        const order = teamRows
+          .filter((row) => row.role === 'xi')
+          .sort((a, b) => (a.battingOrder ?? 0) - (b.battingOrder ?? 0))
+          .map((row) => row.battingOrder)
+        expect(order).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+      }
+    }
+    expect(withSquads).toBe(8)
+  })
+})
+
+describe('super-over, abandonment and toss seeds', () => {
+  it('records match-c1 as a Super Over decider', () => {
+    const c1 = matchById('match-c1')
+    expect(c1.status).toBe('completed')
+    expect(c1.resultType).toBe('super-over')
+    expect(c1.winnerTeamId).toBe('team-eagles')
+    expect(c1.resultText).toContain('Super Over')
+
+    const main = [1, 2].map((order) =>
+      reduce(eventsFor(`match-c1-innings-${order}`), { oversLimit: 20 }),
+    )
+    expect(main[0].runs).toBe(134)
+    expect(main[1].runs).toBe(134)
+
+    const superOvers = seed.innings.filter(
+      (innings) =>
+        innings.matchId === 'match-c1' && innings.kind === 'super-over',
+    )
+    expect(superOvers).toHaveLength(2)
+
+    const first = reduce(eventsFor('match-c1-innings-3'), { oversLimit: 1 })
+    expect(first.runs).toBe(12)
+    expect(first.wickets).toBe(1)
+    expect(first.isComplete).toBe(true)
+
+    const second = reduce(eventsFor('match-c1-innings-4'), {
+      oversLimit: 1,
+      targetRuns: 13,
+    })
+    expect(second.runs).toBe(9)
+    expect(second.wickets).toBe(2)
+    expect(second.isComplete).toBe(true)
+  })
+
+  it('marks match-c2 abandoned with no result', () => {
+    const c2 = matchById('match-c2')
+    expect(c2.status).toBe('abandoned')
+    expect(c2.resultType).toBe('no-result')
+    expect(c2.abandonReason).toBeTruthy()
+    expect(
+      seed.innings.filter((innings) => innings.matchId === 'match-c2'),
+    ).toHaveLength(1)
+  })
+
+  it('seeds match-u1 at toss-done with a toss event and no innings', () => {
+    const u1 = matchById('match-u1')
+    expect(u1.status).toBe('toss-done')
+    expect(u1.tossWinnerTeamId).toBe('team-falcons')
+    expect(u1.tossDecision).toBe('bat')
+    const tossEvent = seed.matchEvents.find(
+      (event) => event.matchId === 'match-u1' && event.type === 'toss',
+    )
+    expect(tossEvent).toBeTruthy()
+    expect(
+      seed.innings.filter((innings) => innings.matchId === 'match-u1'),
+    ).toHaveLength(0)
+  })
+})
+
+describe('match audit seed', () => {
+  it('covers every audit kind the demo exercises', () => {
+    const kinds = new Set(seed.matchAudit.map((entry) => entry.kind))
+    for (const kind of [
+      'match-created',
+      'scorer-assigned',
+      'toss-recorded',
+      'status-changed',
+      'result-published',
+      'ball-voided',
+      'ball-edited',
+    ]) {
+      expect(kinds.has(kind as typeof kind)).toBe(true)
+    }
+    // Every match carries at least its creation entry.
+    for (const match of seed.matches) {
+      expect(
+        seed.matchAudit.some(
+          (entry) =>
+            entry.matchId === match.id && entry.kind === 'match-created',
+        ),
+      ).toBe(true)
+    }
+  })
+
+  it('seeds one voided and one edited delivery on match-m2 only', () => {
+    const voided = seed.ballEvents.filter(
+      (event) => event.inningsId === 'match-m2-innings-1' && event.isVoided,
+    )
+    expect(voided).toHaveLength(1)
+    expect(voided[0].voidReason).toBeTruthy()
+    expect(voided[0].voidedByUserId).toBe('user-kabir')
+
+    const edited = seed.ballEvents.filter(
+      (event) => event.inningsId === 'match-m2-innings-2' && event.editedAt,
+    )
+    expect(edited).toHaveLength(1)
+    expect(edited[0].runsOffBat).toBe(1)
+    expect(edited[0].totalRuns).toBe(1)
+    expect(edited[0].editNote).toBeTruthy()
+
+    // The pinned m1 scoreline stays pristine: no voids or edits there.
+    expect(
+      seed.ballEvents.some(
+        (event) =>
+          event.inningsId.startsWith('match-m1') &&
+          (event.isVoided || event.editedAt != null),
+      ),
+    ).toBe(false)
   })
 })
 
@@ -166,21 +362,27 @@ describe('notifications, claims and activity seed', () => {
 
 describe('dashboard seed fields', () => {
   it('assigns a player of the match to decided completed fixtures only', () => {
-    const byId = new Map(seed.matches.map((m) => [m.id, m]))
     const playerIds = new Set(seed.players.map((p) => p.id))
+    const eagles = new Set(
+      seed.teamPlayers
+        .filter((tp) => tp.teamId === 'team-eagles')
+        .map((tp) => tp.playerId),
+    )
 
-    // c3 (Titans by 15) and c4 (Lions by 6 wkt) have a clear winner.
-    expect(byId.get('match-c3')?.playerOfMatchId).toBeTruthy()
-    expect(byId.get('match-c4')?.playerOfMatchId).toBeTruthy()
-    expect(playerIds.has(byId.get('match-c3')!.playerOfMatchId!)).toBe(true)
-    expect(playerIds.has(byId.get('match-c4')!.playerOfMatchId!)).toBe(true)
+    // c1 was decided by a Super Over (Eagles); c3 and c4 have clear winners.
+    for (const id of ['match-c1', 'match-c3', 'match-c4']) {
+      const potm = matchById(id).playerOfMatchId
+      expect(potm).toBeTruthy()
+      expect(playerIds.has(potm!)).toBe(true)
+    }
+    expect(eagles.has(matchById('match-c1').playerOfMatchId!)).toBe(true)
 
-    // c1 is a tie and c2 has no result, so neither carries a POTM.
-    expect(byId.get('match-c1')?.playerOfMatchId).toBeUndefined()
-    expect(byId.get('match-c2')?.playerOfMatchId).toBeUndefined()
-    // Upcoming and live matches never carry a POTM.
-    expect(byId.get('match-m1')?.playerOfMatchId).toBeUndefined()
-    expect(byId.get('match-u1')?.playerOfMatchId).toBeUndefined()
+    // c2 has no result, so it carries no POTM.
+    expect(matchById('match-c2').playerOfMatchId).toBeUndefined()
+    // Upcoming, live and draft matches never carry a POTM.
+    expect(matchById('match-m1').playerOfMatchId).toBeUndefined()
+    expect(matchById('match-u1').playerOfMatchId).toBeUndefined()
+    expect(matchById('match-d1').playerOfMatchId).toBeUndefined()
   })
 
   it('seeds injury return dates on a few players', () => {
@@ -206,13 +408,16 @@ describe('dashboard seed fields', () => {
     expect(othersOffline).toHaveLength(0)
   })
 
-  it('labels Winter Cup matches with a stage and leaves friendlies bare', () => {
-    const byId = new Map(seed.matches.map((m) => [m.id, m]))
-    expect(byId.get('match-m1')?.stage).toBe('League')
-    expect(byId.get('match-c3')?.stage).toBe('League')
-    expect(byId.get('match-u1')?.stage).toBe('League')
-    expect(byId.get('match-m2')?.stage).toBeUndefined()
-    expect(byId.get('match-c4')?.stage).toBeUndefined()
+  it('labels Winter Cup matches with a stage and marks friendlies', () => {
+    expect(matchById('match-m1').stage).toBe('League')
+    expect(matchById('match-c3').stage).toBe('League')
+    expect(matchById('match-u1').stage).toBe('League')
+    expect(matchById('match-d1').stage).toBe('League')
+    expect(matchById('match-m2').stage).toBe('Friendly')
+    expect(matchById('match-c1').stage).toBe('Friendly')
+    expect(matchById('match-c2').stage).toBe('Friendly')
+    expect(matchById('match-c4').stage).toBe('Friendly')
+    expect(matchById('match-d2').stage).toBe('Friendly')
   })
 
   it('has a tournament with no fixtures for the attention feed', () => {

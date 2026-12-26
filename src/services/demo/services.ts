@@ -22,7 +22,6 @@ import type {
   Team,
   User,
   Venue,
-  WicketKind,
 } from '@/types/domain'
 
 import { devControls } from '../dev-controls'
@@ -32,19 +31,15 @@ import {
   type AppSettings,
   type AuthApi,
   type AuthSession,
-  type BallEditInput,
   type BowlerOption,
   type ClaimsApi,
   type AttentionItem,
   type DashboardApi,
   type DashboardRange,
-  type EditBallInput,
-  type InterruptionInput,
   type LiveMatchRow,
   type MatchDetail,
   type MatchDraftInput,
   type MatchesApi,
-  type MatchFilters,
   type MatchListItem,
   type InningsScore,
   type MatchResult,
@@ -55,16 +50,11 @@ import {
   type PerformerLeader,
   type PlayerInput,
   type PlayersApi,
-  type PublishResultInput,
   type RecentResultRow,
-  type RecordBallInput,
-  type RetireBatterInput,
-  type RetireReturnInput,
   type RunsPerMatchPoint,
   type ScoringApi,
   type ScoringContext,
   type ScoringState,
-  type SetTossInput,
   type SettingsApi,
   type ServiceBundle,
   type StatCard,
@@ -79,9 +69,7 @@ import {
   type UpcomingMatchRow,
   type UserPreferences,
   type UsersApi,
-  type VenueInput,
   type VenuesApi,
-  type VoidBallInput,
   type XvInput,
 } from '../types'
 import {
@@ -417,14 +405,33 @@ function syncMatchStatus(matchId: Id): void {
 
   if (!allComplete) {
     const firstDone = main[0]?.state.isComplete === true
-    const secondPending = main.length >= 2 && !main[1].state.isComplete
-    if (firstDone && secondPending) {
+    const second = main[1]
+    // The break lasts until the chasing innings actually receives a delivery;
+    // an in-progress chase must stay (or return to) live so undoing the
+    // winning ball can reopen the match.
+    const secondStarted =
+      second != null &&
+      data.ballEvents.some(
+        (event) => event.inningsId === second.innings.id && !event.isVoided,
+      )
+    if (firstDone && !secondStarted) {
       if (match.status === 'live') match.status = 'innings-break'
     } else if (
       match.status === 'innings-break' ||
       match.status === 'completed'
     ) {
+      const wasCompleted = match.status === 'completed'
       match.status = 'live'
+      if (wasCompleted) {
+        // Reopened by an undo or a void — drop the derived result block so a
+        // stale result never shows on a live match.
+        match.resultType = undefined
+        match.resultMargin = undefined
+        match.winnerTeamId = undefined
+        match.resultText = undefined
+        match.playerOfMatchId = undefined
+        match.resultPublishedAt = undefined
+      }
     }
     return
   }
@@ -470,7 +477,7 @@ function syncMatchStatus(matchId: Id): void {
   completeMatch(match, first, second, [])
 }
 
-function wicketsInHand(match: Match, wickets: number): number {
+function wicketsInHand(wickets: number): number {
   return Math.max(0, ALL_OUT_WICKETS - wickets)
 }
 
@@ -506,7 +513,7 @@ function completeMatch(
       match.resultText = 'Match tied — the Super Over was level too.'
     }
   } else if (second.state.runs > first.state.runs) {
-    const margin = wicketsInHand(match, second.state.wickets)
+    const margin = wicketsInHand(second.state.wickets)
     match.resultType = 'won-wickets'
     match.winnerTeamId = second.innings.teamId
     match.resultMargin = margin
@@ -710,7 +717,7 @@ function computeMatchResult(
   if (!first.state.isComplete || !second.state.isComplete) return undefined
 
   if (second.state.runs > first.state.runs) {
-    const margin = wicketsInHand(match, second.state.wickets)
+    const margin = wicketsInHand(second.state.wickets)
     return {
       winnerTeamId: second.innings.teamId,
       isTie: false,
@@ -1200,19 +1207,95 @@ function notifyScorerAssigned(match: Match, scorerUserId: Id): void {
 
 function createMatches(): MatchesApi {
   return {
-    async list(options) {
+    async list(filters) {
       return simulate(() => {
-        const includeArchived = options?.includeArchived === true
-        return store
-          .get()
-          .matches.filter((match) => includeArchived || !match.isArchived)
-          .slice()
-          .sort(
-            (a, b) =>
-              statusRank(a.status) - statusRank(b.status) ||
-              a.startsAt.localeCompare(b.startsAt),
+        const data = store.get()
+        const tab = filters?.tab ?? 'all'
+        const month = filters?.month
+        const teamId = filters?.teamId
+        const tournamentId = filters?.tournamentId
+        const status = filters?.status
+        const format = filters?.format
+        const search = filters?.search?.trim().toLowerCase()
+
+        let rows = data.matches.slice()
+        if (tab === 'drafts') {
+          rows = rows.filter((match) => match.isDraft)
+        } else if (tab === 'archived') {
+          rows = rows.filter((match) => match.isArchived)
+        } else {
+          rows = rows.filter((match) => !match.isDraft)
+          if (!filters?.includeArchived) {
+            rows = rows.filter((match) => !match.isArchived)
+          }
+          if (tab === 'live') {
+            rows = rows.filter(
+              (match) =>
+                match.status === 'live' || match.status === 'innings-break',
+            )
+          } else if (tab === 'upcoming') {
+            rows = rows.filter(
+              (match) =>
+                match.status === 'scheduled' || match.status === 'toss-done',
+            )
+          } else if (tab === 'completed') {
+            rows = rows.filter(
+              (match) =>
+                match.status === 'completed' ||
+                match.status === 'abandoned' ||
+                match.status === 'cancelled',
+            )
+          }
+        }
+
+        if (status) rows = rows.filter((match) => match.status === status)
+        if (format) rows = rows.filter((match) => match.format === format)
+        if (teamId) {
+          rows = rows.filter(
+            (match) => match.teamAId === teamId || match.teamBId === teamId,
           )
-          .map(toSummary)
+        }
+        if (tournamentId) {
+          rows = rows.filter((match) => match.tournamentId === tournamentId)
+        }
+        if (month) rows = rows.filter((match) => match.date.startsWith(month))
+        if (search) {
+          rows = rows.filter((match) => {
+            const tournamentName = match.tournamentId
+              ? (data.tournaments.find((t) => t.id === match.tournamentId)
+                  ?.name ?? '')
+              : ''
+            const venueName =
+              data.venues.find((venue) => venue.id === match.venueId)?.name ??
+              ''
+            const haystack = [
+              teamName(match.teamAId),
+              teamName(match.teamBId),
+              requireTeam(match.teamAId).shortName,
+              requireTeam(match.teamBId).shortName,
+              venueName,
+              tournamentName,
+              match.matchNumber != null ? `#${match.matchNumber}` : '',
+            ]
+              .join(' ')
+              .toLowerCase()
+            return haystack.includes(search)
+          })
+        }
+
+        rows.sort((a, b) => {
+          if (tab === 'completed' || tab === 'archived') {
+            return b.startsAt.localeCompare(a.startsAt)
+          }
+          if (tab === 'all') {
+            return (
+              statusRank(a.status) - statusRank(b.status) ||
+              a.startsAt.localeCompare(b.startsAt)
+            )
+          }
+          return a.startsAt.localeCompare(b.startsAt)
+        })
+        return rows.map(toListItem)
       })
     },
     async get(matchId) {
@@ -1225,47 +1308,124 @@ function createMatches(): MatchesApi {
     },
     async create(input) {
       return simulate(() => {
-        validateMatchShape(input)
+        validateDraftInput(input, { finalize: false })
         const data = store.get()
+        const now = nowIso()
         const match: Match = {
           id: nextId('match'),
           orgId: data.organization.id,
+          matchNumber:
+            input.matchNumber ??
+            (input.tournamentId
+              ? suggestMatchNumber(input.tournamentId)
+              : undefined),
           tournamentId: input.tournamentId || undefined,
+          stage: input.stage,
+          round: input.round?.trim() || undefined,
           teamAId: input.teamAId,
           teamBId: input.teamBId,
-          venue: requireText(input.venue, 'Venue'),
-          city: input.city?.trim() || undefined,
-          startsAt: new Date(input.startsAt).toISOString(),
-          status: 'upcoming',
+          venueId: input.venueId,
+          pitchNotes: input.pitchNotes?.trim() || undefined,
+          date: input.date,
+          startTime: input.startTime,
+          timezone: input.timezone,
           format: input.format,
-          oversLimit: input.oversLimit,
-          scorerUserId: input.scorerUserId || undefined,
-          createdAt: nowIso(),
+          oversPerInnings: input.oversPerInnings,
+          ballsPerOver: input.ballsPerOver,
+          maxOversPerBowler: input.maxOversPerBowler,
+          powerplayOvers: input.powerplayOvers,
+          inningsPerSide: input.inningsPerSide,
+          dlsEnabled: input.dlsEnabled,
+          superOverEnabled: input.superOverEnabled,
+          freeHitOnNoBall: input.freeHitOnNoBall,
+          wideBallReBowl: input.wideBallReBowl,
+          scorerUserIds: [...new Set(input.scorerUserIds)],
+          visibility: input.visibility,
+          publicSlug: generatePublicSlug(
+            input.teamAId,
+            input.teamBId,
+            input.date,
+          ),
+          notifyFollowers: input.notifyFollowers,
+          notes: input.notes?.trim() || undefined,
+          status: 'scheduled',
+          isDraft: true,
+          createdBy: currentActorId(),
+          createdAt: now,
+          updatedAt: now,
+          startsAt: zonedWallTimeToIso(
+            input.date,
+            input.startTime,
+            input.timezone,
+          ),
         }
         data.matches.push(match)
+        if (input.xis?.length) applySquads(match, input.xis)
+        addMatchAudit(match.id, 'match-created', 'Draft match created')
         logActivity({
           actorUserId: currentActorId(),
           action: 'match.created',
           entityType: 'match',
           entityId: match.id,
-          entityLabel: matchLabel(match),
-          createdAt: match.createdAt,
+          entityLabel: `${matchLabel(match)} (draft)`,
+          createdAt: now,
         })
-        if (match.scorerUserId) notifyScorerAssigned(match, match.scorerUserId)
         store.save()
-        return match
+        return { ...match }
       })
     },
     async update(matchId, patch) {
       return simulate(() => {
         const match = requireMatch(matchId)
-        const merged: Match = { ...match, ...stripUndefined(patch) }
-        validateMatchShape(merged)
-        const scorerChanged =
-          (patch.scorerUserId ?? undefined) !==
-          (match.scorerUserId ?? undefined)
-        Object.assign(match, stripUndefined(patch))
-        match.startsAt = new Date(match.startsAt).toISOString()
+        if (
+          match.status === 'completed' ||
+          match.status === 'abandoned' ||
+          match.status === 'cancelled'
+        ) {
+          throw new ServiceError(
+            'Finished matches cannot be edited.',
+            'validation',
+          )
+        }
+        const patchClean = stripUndefined(patch)
+        const { xis, scorerUserIds, ...rest } = patchClean
+        validateDraftInput(
+          {
+            ...draftInputOf(match),
+            ...rest,
+            scorerUserIds: scorerUserIds ?? match.scorerUserIds,
+            xis,
+          },
+          { finalize: false },
+        )
+        Object.assign(match, rest)
+        if (rest.date || rest.startTime || rest.timezone) {
+          match.startsAt = zonedWallTimeToIso(
+            match.date,
+            match.startTime,
+            match.timezone,
+          )
+        }
+        if ((rest.teamAId || rest.teamBId || rest.date) && match.isDraft) {
+          match.publicSlug = generatePublicSlug(
+            match.teamAId,
+            match.teamBId,
+            match.date,
+          )
+        }
+        if (rest.tournamentId && match.matchNumber == null) {
+          match.matchNumber = suggestMatchNumber(rest.tournamentId)
+        }
+        if (xis) applySquads(match, xis)
+        if (scorerUserIds) {
+          const previous = new Set(match.scorerUserIds)
+          match.scorerUserIds = [...new Set(scorerUserIds)]
+          for (const id of match.scorerUserIds) {
+            if (!previous.has(id)) notifyScorerAssigned(match, id)
+          }
+        }
+        match.updatedAt = nowIso()
+        addMatchAudit(match.id, 'match-edited', 'Match details updated')
         logActivity({
           actorUserId: currentActorId(),
           action: 'match.updated',
@@ -1274,9 +1434,6 @@ function createMatches(): MatchesApi {
           entityLabel: matchLabel(match),
           createdAt: nowIso(),
         })
-        if (scorerChanged && match.scorerUserId) {
-          notifyScorerAssigned(match, match.scorerUserId)
-        }
         store.save()
         return { ...match }
       })
@@ -1284,53 +1441,61 @@ function createMatches(): MatchesApi {
     async start(matchId) {
       return simulate(() => {
         const match = requireMatch(matchId)
-        if (match.status !== 'upcoming') {
+        if (match.isDraft) {
           throw new ServiceError(
-            `Only upcoming matches can be started — this match is ${match.status}.`,
+            'Finalise the draft before starting the match.',
+            'validation',
+          )
+        }
+        if (match.status !== 'scheduled' && match.status !== 'toss-done') {
+          throw new ServiceError(
+            `Only scheduled matches can be started — this match is ${match.status}.`,
             'validation',
           )
         }
         const data = store.get()
-        match.status = 'live'
-        // Ensure both innings exist so scoring can begin immediately. The
-        // side selected first defaults to team A when no toss is recorded.
         const existing = data.innings.filter((i) => i.matchId === match.id)
         if (existing.length === 0) {
-          data.innings.push(
-            {
-              id: `${match.id}-innings-1`,
-              matchId: match.id,
-              teamId: match.teamAId,
-              battingOrder: 1,
-              createdAt: nowIso(),
-            },
-            {
+          const battingFirst = resolveBattingFirst(match)
+          const createdAt = nowIso()
+          data.innings.push({
+            id: `${match.id}-innings-1`,
+            matchId: match.id,
+            teamId: battingFirst,
+            battingOrder: 1,
+            kind: 'innings',
+            createdAt,
+          })
+          if (match.inningsPerSide === 2) {
+            data.innings.push({
               id: `${match.id}-innings-2`,
               matchId: match.id,
-              teamId: match.teamBId,
+              teamId: opposingTeamId(match, battingFirst),
               battingOrder: 2,
-              createdAt: nowIso(),
-            },
-          )
+              kind: 'innings',
+              createdAt,
+            })
+          }
         }
-        const startEvent: MatchEvent = {
-          id: nextId('me'),
-          matchId: match.id,
-          type: 'match-start',
-          message: `${matchLabel(match)} started.`,
-          createdAt: nowIso(),
-          createdByUserId: currentActorId(),
-        }
-        data.matchEvents.push(startEvent)
+        match.status = 'live'
+        match.updatedAt = nowIso()
+        const venueName =
+          data.venues.find((venue) => venue.id === match.venueId)?.name ?? ''
+        const startEvent = addMatchEvent(
+          match.id,
+          'match-start',
+          `${matchLabel(match)} started.`,
+        )
         pushNotification({
           type: 'match-started',
           title: 'Match started',
-          body: `${matchLabel(match)} is now live at ${match.venue}.`,
+          body: `${matchLabel(match)} is now live${venueName ? ` at ${venueName}` : ''}.`,
           entityType: 'match',
           entityId: match.id,
           actorUserId: currentActorId(),
           createdAt: startEvent.createdAt,
         })
+        addMatchAudit(match.id, 'status-changed', 'Match moved to live')
         logActivity({
           actorUserId: currentActorId(),
           action: 'match.started',
@@ -1338,6 +1503,499 @@ function createMatches(): MatchesApi {
           entityId: match.id,
           entityLabel: matchLabel(match),
           createdAt: startEvent.createdAt,
+        })
+        store.save()
+        return { ...match }
+      })
+    },
+    /** Validates a draft and promotes it to a scheduled fixture. */
+    async finalize(matchId) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (!match.isDraft) {
+          throw new ServiceError(
+            'Only draft matches can be finalised.',
+            'validation',
+          )
+        }
+        validateDraftInput(draftInputOf(match), { finalize: true })
+        for (const teamId of [match.teamAId, match.teamBId]) {
+          if (startingXI(match.id, teamId).length !== 11) {
+            throw new ServiceError(
+              `${teamName(teamId)} needs a full starting XI before the match can be finalised.`,
+              'validation',
+            )
+          }
+        }
+        match.isDraft = false
+        match.updatedAt = nowIso()
+        for (const scorerId of match.scorerUserIds) {
+          notifyScorerAssigned(match, scorerId)
+        }
+        addMatchAudit(
+          match.id,
+          'match-edited',
+          'Draft finalised — match scheduled',
+        )
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.finalized',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: matchLabel(match),
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...match }
+      })
+    },
+    /** Copies every setting and the squads into a new draft. */
+    async duplicate(matchId) {
+      return simulate(() => {
+        const source = requireMatch(matchId)
+        const data = store.get()
+        const now = nowIso()
+        const match: Match = {
+          ...source,
+          id: nextId('match'),
+          matchNumber: source.tournamentId
+            ? suggestMatchNumber(source.tournamentId)
+            : undefined,
+          publicSlug: generatePublicSlug(
+            source.teamAId,
+            source.teamBId,
+            source.date,
+          ),
+          tossWinnerTeamId: undefined,
+          tossDecision: undefined,
+          resultType: undefined,
+          resultMargin: undefined,
+          winnerTeamId: undefined,
+          resultText: undefined,
+          playerOfMatchId: undefined,
+          resultPublishedAt: undefined,
+          abandonReason: undefined,
+          status: 'scheduled',
+          isDraft: true,
+          isArchived: undefined,
+          archivedAt: undefined,
+          createdBy: currentActorId(),
+          createdAt: now,
+          updatedAt: now,
+        }
+        data.matches.push(match)
+        for (const row of data.matchPlayers.filter(
+          (mp) => mp.matchId === source.id,
+        )) {
+          data.matchPlayers.push({
+            ...row,
+            id: nextId('mp'),
+            matchId: match.id,
+          })
+        }
+        addMatchAudit(match.id, 'match-created', `Duplicated from ${source.id}`)
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.created',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: `${matchLabel(match)} (draft)`,
+          createdAt: now,
+        })
+        store.save()
+        return { ...match }
+      })
+    },
+    /** Records the toss and flips scheduled → toss-done. */
+    async setToss(input) {
+      return simulate(() => {
+        const match = requireMatch(input.matchId)
+        if (match.isDraft) {
+          throw new ServiceError(
+            'Finalise the draft before recording the toss.',
+            'validation',
+          )
+        }
+        if (match.status !== 'scheduled' && match.status !== 'toss-done') {
+          throw new ServiceError(
+            `The toss can only be recorded before the match starts — this match is ${match.status}.`,
+            'validation',
+          )
+        }
+        if (
+          input.winnerTeamId !== match.teamAId &&
+          input.winnerTeamId !== match.teamBId
+        ) {
+          throw new ServiceError(
+            'The toss winner must be one of the two teams.',
+            'validation',
+          )
+        }
+        if (input.decision !== 'bat' && input.decision !== 'bowl') {
+          throw new ServiceError(
+            'The toss winner must choose to bat or bowl.',
+            'validation',
+          )
+        }
+        match.tossWinnerTeamId = input.winnerTeamId
+        match.tossDecision = input.decision
+        if (match.status === 'scheduled') match.status = 'toss-done'
+        match.updatedAt = nowIso()
+        addMatchEvent(
+          match.id,
+          'toss',
+          `${teamName(input.winnerTeamId)} won the toss and elected to ${input.decision}.`,
+          {
+            payload: {
+              winnerTeamId: input.winnerTeamId,
+              decision: input.decision,
+            },
+          },
+        )
+        addMatchAudit(
+          match.id,
+          'toss-recorded',
+          `Toss — ${teamName(input.winnerTeamId)} elected to ${input.decision}`,
+        )
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.toss',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: matchLabel(match),
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...match }
+      })
+    },
+    /** Creates the super-over innings pair after a tied chase. */
+    async startSuperOver(matchId) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (match.status !== 'live' && match.status !== 'innings-break') {
+          throw new ServiceError(
+            `Only live matches can start a Super Over — this match is ${match.status}.`,
+            'validation',
+          )
+        }
+        if (!match.superOverEnabled) {
+          throw new ServiceError(
+            'Super overs are not enabled for this match.',
+            'validation',
+          )
+        }
+        const data = store.get()
+        const main = data.innings
+          .filter((i) => i.matchId === match.id && i.kind === 'innings')
+          .sort((a, b) => a.battingOrder - b.battingOrder)
+          .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
+        const [first, second] = main
+        if (!first || !second) {
+          throw new ServiceError(
+            'A Super Over needs both main innings to exist.',
+            'validation',
+          )
+        }
+        if (!first.state.isComplete || !second.state.isComplete) {
+          throw new ServiceError(
+            'Both innings must be complete before the Super Over.',
+            'validation',
+          )
+        }
+        if (first.state.runs !== second.state.runs) {
+          throw new ServiceError(
+            'A Super Over is only played after a tied match.',
+            'validation',
+          )
+        }
+        if (
+          data.innings.some(
+            (i) => i.matchId === match.id && i.kind === 'super-over',
+          )
+        ) {
+          throw new ServiceError(
+            'The Super Over has already been played.',
+            'validation',
+          )
+        }
+        // The chasing side bats first in the Super Over.
+        const soFirst = second.innings.teamId
+        const soSecond = first.innings.teamId
+        const createdAt = nowIso()
+        data.innings.push(
+          {
+            id: `${match.id}-innings-3`,
+            matchId: match.id,
+            teamId: soFirst,
+            battingOrder: 3,
+            kind: 'super-over',
+            createdAt,
+          },
+          {
+            id: `${match.id}-innings-4`,
+            matchId: match.id,
+            teamId: soSecond,
+            battingOrder: 4,
+            kind: 'super-over',
+            createdAt,
+          },
+        )
+        match.status = 'live'
+        match.updatedAt = createdAt
+        addMatchEvent(
+          match.id,
+          'note',
+          `Super Over — ${teamName(soFirst)} bat first; one over each side decides it.`,
+          { payload: { teamId: soFirst } },
+        )
+        addMatchAudit(match.id, 'status-changed', 'Super Over started')
+        store.save()
+        return { ...match }
+      })
+    },
+    /** Cancels a scheduled match with a recorded reason. */
+    async cancel(matchId, reason) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (match.isDraft) {
+          throw new ServiceError(
+            'Discard the draft instead — drafts are not cancelled.',
+            'validation',
+          )
+        }
+        if (match.status !== 'scheduled' && match.status !== 'toss-done') {
+          throw new ServiceError(
+            `Only scheduled matches can be cancelled — this match is ${match.status}.`,
+            'validation',
+          )
+        }
+        const trimmed = requireText(reason, 'Cancellation reason')
+        match.status = 'cancelled'
+        match.abandonReason = trimmed
+        match.updatedAt = nowIso()
+        addMatchEvent(match.id, 'note', `Match cancelled — ${trimmed}.`)
+        addMatchAudit(
+          match.id,
+          'status-changed',
+          `Match cancelled — ${trimmed}`,
+        )
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.cancelled',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: matchLabel(match),
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...match }
+      })
+    },
+    /** Ends a live match early as abandoned / no-result. */
+    async abandon(matchId, reason) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (match.status !== 'live' && match.status !== 'innings-break') {
+          throw new ServiceError(
+            `Only live matches can be abandoned — this match is ${match.status}.`,
+            'validation',
+          )
+        }
+        const trimmed = requireText(reason, 'Abandonment reason')
+        match.status = 'abandoned'
+        match.abandonReason = trimmed
+        match.resultType = 'no-result'
+        match.updatedAt = nowIso()
+        addMatchEvent(match.id, 'note', `Match abandoned — ${trimmed}.`)
+        addMatchAudit(
+          match.id,
+          'status-changed',
+          `Match abandoned — ${trimmed}`,
+        )
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.abandoned',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: matchLabel(match),
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...match }
+      })
+    },
+    /** Replaces both squads; called by the wizard and the Squads tab. */
+    async saveSquads(matchId, xis) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (
+          match.status !== 'scheduled' &&
+          match.status !== 'toss-done' &&
+          !match.isDraft
+        ) {
+          throw new ServiceError(
+            'Squads can only be changed before the match starts.',
+            'validation',
+          )
+        }
+        for (const xv of xis) {
+          if (xv.teamId !== match.teamAId && xv.teamId !== match.teamBId) {
+            throw new ServiceError('Unknown squad team.', 'validation')
+          }
+          validateXv(xv)
+        }
+        applySquads(match, xis)
+        match.updatedAt = nowIso()
+        addMatchAudit(match.id, 'match-edited', 'Squads updated')
+        store.save()
+        return toDetail(match)
+      })
+    },
+    /** Replaces the scorer roster and notifies newly added scorers. */
+    async assignScorers(matchId, scorerUserIds) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (
+          match.status === 'completed' ||
+          match.status === 'abandoned' ||
+          match.status === 'cancelled'
+        ) {
+          throw new ServiceError(
+            'Scorers cannot be changed for a finished match.',
+            'validation',
+          )
+        }
+        validateScorers(scorerUserIds, true)
+        const previous = new Set(match.scorerUserIds)
+        match.scorerUserIds = [...new Set(scorerUserIds)]
+        match.updatedAt = nowIso()
+        for (const id of match.scorerUserIds) {
+          if (!previous.has(id)) notifyScorerAssigned(match, id)
+        }
+        const names = match.scorerUserIds
+          .map((id) => store.get().users.find((u) => u.id === id)?.name ?? id)
+          .join(', ')
+        addMatchAudit(match.id, 'scorer-assigned', `Scorers assigned: ${names}`)
+        store.save()
+        return { ...match }
+      })
+    },
+    /** Applies the same scorer roster across several matches at once. */
+    async bulkAssignScorers(input) {
+      return simulate(() => {
+        validateScorers(input.scorerUserIds, true)
+        const updated: Match[] = []
+        for (const matchId of input.matchIds) {
+          const match = requireMatch(matchId)
+          if (
+            match.status === 'completed' ||
+            match.status === 'abandoned' ||
+            match.status === 'cancelled'
+          ) {
+            continue
+          }
+          const previous = new Set(match.scorerUserIds)
+          match.scorerUserIds = [...new Set(input.scorerUserIds)]
+          match.updatedAt = nowIso()
+          for (const id of match.scorerUserIds) {
+            if (!previous.has(id)) notifyScorerAssigned(match, id)
+          }
+          addMatchAudit(match.id, 'scorer-assigned', 'Scorers assigned in bulk')
+          updated.push({ ...match })
+        }
+        store.save()
+        return updated
+      })
+    },
+    /** Sends result notifications when notifyFollowers is set. */
+    async publishResult(matchId, input) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (match.status !== 'completed') {
+          throw new ServiceError(
+            'Only completed matches can publish a result.',
+            'validation',
+          )
+        }
+        if (input?.winnerTeamId !== undefined) {
+          if (
+            input.winnerTeamId &&
+            input.winnerTeamId !== match.teamAId &&
+            input.winnerTeamId !== match.teamBId
+          ) {
+            throw new ServiceError(
+              'The winner must be one of the two teams.',
+              'validation',
+            )
+          }
+          match.winnerTeamId = input.winnerTeamId || undefined
+        }
+        if (input?.resultType !== undefined) match.resultType = input.resultType
+        if (input?.resultMargin !== undefined) {
+          match.resultMargin = input.resultMargin
+        }
+        if (input?.playerOfMatchId !== undefined) {
+          if (
+            input.playerOfMatchId &&
+            !store.get().players.some((p) => p.id === input.playerOfMatchId)
+          ) {
+            throw new ServiceError(
+              `Player not found: ${input.playerOfMatchId}`,
+              'not-found',
+            )
+          }
+          match.playerOfMatchId = input.playerOfMatchId || undefined
+        }
+        if (input?.resultText !== undefined) {
+          const trimmed = input.resultText.trim()
+          if (!trimmed) {
+            throw new ServiceError('Result text cannot be empty.', 'validation')
+          }
+          match.resultText = trimmed
+        }
+        if (!match.resultText) {
+          const entries = store
+            .get()
+            .innings.filter(
+              (i) => i.matchId === match.id && i.kind === 'innings',
+            )
+            .sort((a, b) => a.battingOrder - b.battingOrder)
+            .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
+          match.resultText =
+            computeMatchResult(match, entries, teamName)?.description ??
+            'Match completed'
+        }
+        match.resultPublishedAt = nowIso()
+        match.updatedAt = match.resultPublishedAt
+        addMatchEvent(
+          match.id,
+          'result-published',
+          `Result published — ${match.resultText}`,
+        )
+        addMatchAudit(
+          match.id,
+          'result-published',
+          `Result published — ${match.resultText}`,
+        )
+        if (match.notifyFollowers) {
+          pushNotification({
+            type: 'result-published',
+            title: 'Result published',
+            body: `${matchLabel(match)} — ${match.resultText}`,
+            entityType: 'match',
+            entityId: match.id,
+            actorUserId: currentActorId(),
+            createdAt: match.resultPublishedAt,
+          })
+        }
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.updated',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: `${matchLabel(match)} — result published`,
+          createdAt: nowIso(),
         })
         store.save()
         return { ...match }
@@ -1379,6 +2037,111 @@ function createMatches(): MatchesApi {
           store.save()
         }
         return { ...match }
+      })
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Venues
+// ---------------------------------------------------------------------------
+
+function createVenues(): VenuesApi {
+  return {
+    async list(options) {
+      return simulate(() => {
+        const includeArchived = options?.includeArchived === true
+        return store
+          .get()
+          .venues.filter((venue) => includeArchived || !venue.isArchived)
+          .slice()
+          .sort((a, b) => a.name.localeCompare(b.name))
+      })
+    },
+    async get(venueId) {
+      return simulate(() => ({ ...requireVenue(venueId) }))
+    },
+    async create(input) {
+      return simulate(() => {
+        const name = requireText(input.name, 'Venue name')
+        const venue: Venue = {
+          id: nextId('venue'),
+          orgId: orgId(),
+          name,
+          city: input.city?.trim() || undefined,
+          createdAt: nowIso(),
+        }
+        store.get().venues.push(venue)
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'venue.created',
+          entityType: 'settings',
+          entityLabel: venue.name,
+          createdAt: venue.createdAt,
+        })
+        store.save()
+        return { ...venue }
+      })
+    },
+    async update(venueId, patch) {
+      return simulate(() => {
+        const venue = requireVenue(venueId)
+        if (patch.name !== undefined) {
+          venue.name = requireText(patch.name, 'Venue name')
+        }
+        if (patch.city !== undefined) {
+          venue.city = patch.city?.trim() || undefined
+        }
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'venue.updated',
+          entityType: 'settings',
+          entityLabel: venue.name,
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...venue }
+      })
+    },
+    async archive(venueId) {
+      return simulate(() => {
+        const venue = requireVenue(venueId)
+        const inUse = store
+          .get()
+          .matches.some((m) => m.venueId === venueId && !m.isArchived)
+        if (inUse) {
+          throw new ServiceError(
+            'Venues used by active matches cannot be archived.',
+            'validation',
+          )
+        }
+        venue.isArchived = true
+        venue.archivedAt = nowIso()
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'venue.archived',
+          entityType: 'settings',
+          entityLabel: venue.name,
+          createdAt: venue.archivedAt,
+        })
+        store.save()
+        return { ...venue }
+      })
+    },
+    async restore(venueId) {
+      return simulate(() => {
+        const venue = requireVenue(venueId)
+        venue.isArchived = false
+        venue.archivedAt = undefined
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'venue.restored',
+          entityType: 'settings',
+          entityLabel: venue.name,
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...venue }
       })
     },
   }
@@ -1695,38 +2458,244 @@ function nextEventId(): string {
   return `ball-recorded-${Date.now()}-${recordedEventCounter}`
 }
 
+function playerName(playerId: Id): string {
+  return store.get().players.find((p) => p.id === playerId)?.name ?? 'Unknown'
+}
+
+/** Per-over aggregates with ball tokens, oldest first. */
+function buildOverAggregates(events: BallEvent[]): OverAggregateView[] {
+  const byOver = new Map<number, BallEvent[]>()
+  for (const event of events) {
+    const list = byOver.get(event.over) ?? []
+    list.push(event)
+    byOver.set(event.over, list)
+  }
+  return [...byOver.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([over, balls]) => ({
+      over,
+      runs: balls.reduce((sum, ball) => sum + ball.totalRuns, 0),
+      wickets: balls.filter((ball) => ball.isWicket).length,
+      tokens: balls.map((ball) => ballToken(ball)),
+      bowlerId: balls[balls.length - 1]?.bowlerId,
+    }))
+}
+
+/** Every innings-scoped annotation, for the console timeline. */
+function inningsTimeline(inningsId: Id): MatchEvent[] {
+  return store
+    .get()
+    .matchEvents.filter((event) => event.inningsId === inningsId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+}
+
+interface ScoringLineup {
+  match: Match
+  innings: Innings
+  battingIds: Id[]
+  bowlingIds: Id[]
+  activeEvents: BallEvent[]
+  /** Crease actions (swap, retire, retire-return) in timestamp order. */
+  actions: MatchEvent[]
+  maxBallsPerBowler: number
+}
+
+/**
+ * Resolve the match, its active innings and both line-ups for a scoring
+ * mutation. Only live matches — including an innings break — can be scored.
+ */
+function requireScorable(matchId: Id): ScoringLineup {
+  const data = store.get()
+  const match = requireMatch(matchId)
+  if (match.status !== 'live' && match.status !== 'innings-break') {
+    throw new ServiceError(
+      `Only live matches can be scored — this match is ${match.status}.`,
+      'validation',
+    )
+  }
+  const { inningsId, complete } = activeInningsId(matchId)
+  if (complete || !inningsId) {
+    throw new ServiceError(
+      'There are no deliveries left to score in this match.',
+      'validation',
+    )
+  }
+  const innings = data.innings.find((i) => i.id === inningsId)
+  if (!innings)
+    throw new ServiceError(`Innings not found: ${inningsId}`, 'not-found')
+  const battingIds = startingXI(match.id, innings.teamId)
+  const bowlingIds = startingXI(match.id, opposingTeamId(match, innings.teamId))
+  if (battingIds.length < 2 || bowlingIds.length === 0) {
+    throw new ServiceError(
+      'No playing XI declared for this match — set the line-ups first.',
+      'validation',
+    )
+  }
+  return {
+    match,
+    innings,
+    battingIds,
+    bowlingIds,
+    activeEvents: inningsEvents(innings.id).filter((event) => !event.isVoided),
+    actions: inningsActions(innings.id),
+    maxBallsPerBowler: maxBallsPerBowler(match),
+  }
+}
+
+/**
+ * Like the scorable check but also allows completed matches: undo, void and
+ * edit are correction flows that may reopen a finished match.
+ */
+function requireCorrectable(matchId: Id): { match: Match; innings: Innings } {
+  const data = store.get()
+  const match = requireMatch(matchId)
+  if (
+    match.status !== 'live' &&
+    match.status !== 'innings-break' &&
+    match.status !== 'completed'
+  ) {
+    throw new ServiceError(
+      `Only live or completed matches can be corrected — this match is ${match.status}.`,
+      'validation',
+    )
+  }
+  const { inningsId } = activeInningsId(matchId)
+  if (!inningsId) {
+    throw new ServiceError(
+      'This match has no innings to correct.',
+      'validation',
+    )
+  }
+  const innings = data.innings.find((i) => i.id === inningsId)
+  if (!innings)
+    throw new ServiceError(`Innings not found: ${inningsId}`, 'not-found')
+  return { match, innings }
+}
+
+/** Where the next delivery belongs under the match rules. */
+function nextBallFor(
+  lineup: ScoringLineup,
+  explicit?: { bowlerId?: Id; strikerId?: Id; nonStrikerId?: Id },
+) {
+  return computeNextBallContext({
+    activeEvents: lineup.activeEvents,
+    battingIds: lineup.battingIds,
+    bowlingIds: lineup.bowlingIds,
+    maxBallsPerBowler: lineup.maxBallsPerBowler,
+    rules: {
+      ballsPerOver: lineup.match.ballsPerOver,
+      wideBallReBowl: lineup.match.wideBallReBowl,
+      freeHitOnNoBall: lineup.match.freeHitOnNoBall,
+    },
+    actions: lineup.actions,
+    ...(explicit ? { explicit } : {}),
+  })
+}
+
+/** Assemble everything the scoring console renders for one match. */
+function buildScoringContext(matchId: Id): ScoringContext {
+  const data = store.get()
+  const match = requireMatch(matchId)
+  if (
+    match.status !== 'live' &&
+    match.status !== 'innings-break' &&
+    match.status !== 'completed'
+  ) {
+    throw new ServiceError(
+      `The scoring console is only available for live matches — this match is ${match.status}.`,
+      'validation',
+    )
+  }
+  const { inningsId } = activeInningsId(matchId)
+  const innings = inningsId
+    ? data.innings.find((i) => i.id === inningsId)
+    : undefined
+  if (!innings) {
+    throw new ServiceError('No innings to score yet.', 'validation')
+  }
+  const battingIds = startingXI(match.id, innings.teamId)
+  const bowlingIds = startingXI(match.id, opposingTeamId(match, innings.teamId))
+  const activeEvents = inningsEvents(innings.id).filter(
+    (event) => !event.isVoided,
+  )
+  const lineup: ScoringLineup = {
+    match,
+    innings,
+    battingIds,
+    bowlingIds,
+    activeEvents,
+    actions: inningsActions(innings.id),
+    maxBallsPerBowler: maxBallsPerBowler(match),
+  }
+  const state = reduceInnings(innings.id)
+  const previousBowlerId =
+    activeEvents[activeEvents.length - 1]?.bowlerId ?? null
+  const bowlerOptions: BowlerOption[] = bowlingIds.map((playerId) => {
+    const eligibility = validateBowlerSelection(
+      bowlingIds,
+      activeEvents,
+      previousBowlerId,
+      lineup.maxBallsPerBowler,
+      playerId,
+    )
+    const figures = bowlerFigures(
+      activeEvents,
+      playerId,
+      match.ballsPerOver,
+      match.wideBallReBowl,
+    )
+    return {
+      playerId,
+      eligible: eligibility.eligible,
+      ...(eligibility.reason ? { reason: eligibility.reason } : {}),
+      figures: {
+        balls: figures.balls,
+        overs: figures.overs,
+        runs: figures.runs,
+        wickets: figures.wickets,
+        economy: Math.round(figures.economy * 100) / 100,
+      },
+    }
+  })
+  return {
+    match,
+    inningsId: innings.id,
+    inningsKind: innings.kind,
+    state,
+    nextBall: state.isComplete ? null : nextBallFor(lineup),
+    bowlerOptions,
+    overs: buildOverAggregates(activeEvents),
+    actions: inningsTimeline(innings.id),
+    unsyncedBalls: unsyncedBallCount(match.id),
+    ...(state.target != null
+      ? {
+          target: {
+            teamId: opposingTeamId(match, innings.teamId),
+            runs: state.target,
+          },
+        }
+      : {}),
+  }
+}
+
+function ballBelongsToMatch(ball: BallEvent, matchId: Id): boolean {
+  return store
+    .get()
+    .innings.some(
+      (innings) => innings.id === ball.inningsId && innings.matchId === matchId,
+    )
+}
+
 function createScoring(): ScoringApi {
   return {
-    async getState(inningsId) {
-      return simulate(() => reduceInnings(inningsId))
+    async getContext(matchId) {
+      return simulate(() => buildScoringContext(matchId))
     },
     async recordBall(input) {
       return simulate(() => {
-        const data = store.get()
-        const innings = data.innings.find((i) => i.id === input.inningsId)
-        if (!innings) {
-          throw new ServiceError(
-            `Innings not found: ${input.inningsId}`,
-            'not-found',
-          )
-        }
-        const match = data.matches.find((m) => m.id === innings.matchId)
-        if (!match)
-          throw new ServiceError('Match not found for innings', 'not-found')
-
-        if (match.status !== 'live') {
-          throw new ServiceError(
-            `Only live matches can be scored — this match is ${match.status}.`,
-            'validation',
-          )
-        }
-
-        if (input.extraType === 'wide' && input.runsOffBat !== 0) {
-          throw new ServiceError(
-            'A wide cannot score off the bat — runs on a wide are extras.',
-            'validation',
-          )
-        }
+        const lineup = requireScorable(input.matchId)
+        const { match, innings, bowlingIds, activeEvents, maxBallsPerBowler } =
+          lineup
 
         if (!Number.isInteger(input.runsOffBat) || input.runsOffBat < 0) {
           throw new ServiceError(
@@ -1734,7 +2703,6 @@ function createScoring(): ScoringApi {
             'validation',
           )
         }
-
         if (
           input.extraRuns != null &&
           (!Number.isInteger(input.extraRuns) || input.extraRuns < 0)
@@ -1744,8 +2712,27 @@ function createScoring(): ScoringApi {
             'validation',
           )
         }
+        if (input.extraType === 'wide' && input.runsOffBat !== 0) {
+          throw new ServiceError(
+            'A wide cannot score off the bat — runs on a wide are extras.',
+            'validation',
+          )
+        }
+        const extraRuns = input.extraRuns ?? (input.extraType ? 1 : 0)
+        if (input.extraType === 'wide' && extraRuns < 1) {
+          throw new ServiceError(
+            'A wide carries at least one extra run.',
+            'validation',
+          )
+        }
+        if (input.extraType === 'no-ball' && extraRuns < 1) {
+          throw new ServiceError(
+            'A no-ball carries at least one extra run.',
+            'validation',
+          )
+        }
 
-        const state = reduceInnings(input.inningsId)
+        const state = reduceInnings(innings.id)
         if (state.isComplete) {
           throw new ServiceError(
             'This innings is already complete.',
@@ -1753,30 +2740,42 @@ function createScoring(): ScoringApi {
           )
         }
 
-        const activeEvents = inningsEvents(input.inningsId).filter(
-          (event) => !event.isVoided,
-        )
-        const battingIds = startingXI(match.id, innings.teamId)
-        const bowlingIds = startingXI(
-          match.id,
-          opposingTeamId(match, innings.teamId),
-        )
-        const maxBallsPerBowler = match.oversLimit
-          ? Math.ceil(match.oversLimit / 5) * 6
-          : Number.POSITIVE_INFINITY
-
-        const context = computeNextBallContext({
-          activeEvents,
-          battingIds,
-          bowlingIds,
-          maxBallsPerBowler,
-          extraType: input.extraType,
+        const context = nextBallFor(lineup, {
+          bowlerId: input.bowlerId,
+          strikerId: input.strikerId,
+          nonStrikerId: input.nonStrikerId,
         })
         if (!context) {
           throw new ServiceError(
             'No playing XI declared for this match — set the line-ups first.',
             'validation',
           )
+        }
+
+        // Bowler eligibility: mid-over the same bowler must continue; a new
+        // over respects the quota and the consecutive-over rule.
+        const lastEvent = activeEvents[activeEvents.length - 1]
+        if (lastEvent && context.over === lastEvent.over) {
+          if (input.bowlerId !== lastEvent.bowlerId) {
+            throw new ServiceError(
+              'The same bowler must finish the over.',
+              'validation',
+            )
+          }
+        } else {
+          const eligibility = validateBowlerSelection(
+            bowlingIds,
+            activeEvents,
+            lastEvent?.bowlerId ?? null,
+            maxBallsPerBowler,
+            input.bowlerId,
+          )
+          if (!eligibility.eligible) {
+            throw new ServiceError(
+              eligibility.reason ?? 'That bowler cannot bowl this over.',
+              'validation',
+            )
+          }
         }
 
         if (
@@ -1790,10 +2789,23 @@ function createScoring(): ScoringApi {
           )
         }
 
-        const extraRuns = input.extraRuns ?? (input.extraType ? 1 : 0)
+        const dismissedPlayerId = input.isWicket
+          ? (input.dismissedPlayerId ?? context.strikerId)
+          : undefined
+        if (
+          input.isWicket &&
+          dismissedPlayerId !== context.strikerId &&
+          dismissedPlayerId !== context.nonStrikerId
+        ) {
+          throw new ServiceError(
+            'The dismissed batter must be one of the two at the crease.',
+            'validation',
+          )
+        }
+
         const event: BallEvent = {
           id: nextEventId(),
-          inningsId: input.inningsId,
+          inningsId: innings.id,
           over: context.over,
           ballInOver: context.ballInOver,
           strikerId: context.strikerId,
@@ -1804,37 +2816,337 @@ function createScoring(): ScoringApi {
           extraRuns,
           totalRuns: input.runsOffBat + extraRuns,
           isWicket: input.isWicket ?? false,
-          wicketKind: input.wicketKind,
-          dismissedPlayerId: input.isWicket
-            ? (input.dismissedPlayerId ?? context.strikerId)
+          wicketKind: input.isWicket
+            ? (input.wicketKind ?? 'bowled')
             : undefined,
+          dismissedPlayerId,
+          fielderId: input.fielderId,
           isFreeHit: context.isFreeHit,
           isVoided: false,
-          recordedAt: new Date().toISOString(),
-          recordedByUserId: input.recordedByUserId,
+          syncState: 'synced',
+          recordedAt: nowIso(),
+          recordedByUserId: input.recordedByUserId ?? currentActorId(),
           commentary: input.commentary,
         }
 
-        data.ballEvents.push(event)
+        store.get().ballEvents.push(event)
         syncMatchStatus(match.id)
         store.save()
-        return reduceInnings(input.inningsId)
+        return buildScoringContext(match.id)
       })
     },
-    async undoLastBall(inningsId) {
+    async undoLastBall(matchId) {
       return simulate(() => {
-        const data = store.get()
-        const active = data.ballEvents.filter(
-          (event) => event.inningsId === inningsId && !event.isVoided,
+        const { match, innings } = requireCorrectable(matchId)
+        const active = inningsEvents(innings.id).filter(
+          (event) => !event.isVoided,
         )
         if (active.length === 0) {
           throw new ServiceError('Nothing to undo.', 'validation')
         }
-        active[active.length - 1].isVoided = true
-        const innings = data.innings.find((i) => i.id === inningsId)
-        if (innings) syncMatchStatus(innings.matchId)
+        const last = active[active.length - 1]
+        last.isVoided = true
+        last.voidedAt = nowIso()
+        last.voidedByUserId = currentActorId()
+        last.voidReason = 'Undid last ball'
+        addMatchAudit(
+          match.id,
+          'ball-voided',
+          `Undid ball ${last.over}.${last.ballInOver}`,
+        )
+        syncMatchStatus(match.id)
         store.save()
-        return reduceInnings(inningsId)
+        return buildScoringContext(match.id)
+      })
+    },
+    async voidBall(input) {
+      return simulate(() => {
+        const { match } = requireCorrectable(input.matchId)
+        const ball = store
+          .get()
+          .ballEvents.find((event) => event.id === input.ballId)
+        if (!ball || !ballBelongsToMatch(ball, input.matchId)) {
+          throw new ServiceError(`Ball not found: ${input.ballId}`, 'not-found')
+        }
+        if (ball.isVoided) {
+          throw new ServiceError('That ball is already voided.', 'validation')
+        }
+        const reason = requireText(input.reason, 'Void reason')
+        const before = `${ballToken(ball)} · ${ball.totalRuns} runs`
+        ball.isVoided = true
+        ball.voidedAt = nowIso()
+        ball.voidedByUserId = input.byUserId ?? currentActorId()
+        ball.voidReason = reason
+        addMatchAudit(
+          match.id,
+          'ball-voided',
+          `Voided ball ${ball.over}.${ball.ballInOver} — ${reason}`,
+          { detail: before, byUserId: input.byUserId },
+        )
+        syncMatchStatus(match.id)
+        store.save()
+        return buildScoringContext(match.id)
+      })
+    },
+    async editBall(input) {
+      return simulate(() => {
+        const { match } = requireCorrectable(input.matchId)
+        const ball = store
+          .get()
+          .ballEvents.find((event) => event.id === input.ballId)
+        if (!ball || !ballBelongsToMatch(ball, input.matchId)) {
+          throw new ServiceError(`Ball not found: ${input.ballId}`, 'not-found')
+        }
+        const note = requireText(input.note, 'Edit note')
+        const patch = input.patch
+        if (
+          patch.runsOffBat !== undefined &&
+          (!Number.isInteger(patch.runsOffBat) || patch.runsOffBat < 0)
+        ) {
+          throw new ServiceError(
+            'Runs off the bat must be a non-negative whole number.',
+            'validation',
+          )
+        }
+        if (
+          patch.extraRuns !== undefined &&
+          (!Number.isInteger(patch.extraRuns) || patch.extraRuns < 0)
+        ) {
+          throw new ServiceError(
+            'Extra runs must be a non-negative whole number.',
+            'validation',
+          )
+        }
+        const before = `${ballToken(ball)} · ${ball.totalRuns} runs`
+        if (patch.runsOffBat !== undefined) ball.runsOffBat = patch.runsOffBat
+        if (patch.extraType !== undefined) ball.extraType = patch.extraType
+        if (patch.extraRuns !== undefined) ball.extraRuns = patch.extraRuns
+        ball.totalRuns = ball.runsOffBat + ball.extraRuns
+        if (patch.isWicket !== undefined) {
+          ball.isWicket = patch.isWicket
+          ball.wicketKind = patch.isWicket
+            ? (patch.wicketKind ?? ball.wicketKind ?? 'bowled')
+            : undefined
+          ball.dismissedPlayerId = patch.isWicket
+            ? (patch.dismissedPlayerId ??
+              ball.dismissedPlayerId ??
+              ball.strikerId)
+            : undefined
+        }
+        if (patch.wicketKind !== undefined && ball.isWicket) {
+          ball.wicketKind = patch.wicketKind
+        }
+        if (patch.dismissedPlayerId !== undefined && ball.isWicket) {
+          ball.dismissedPlayerId = patch.dismissedPlayerId
+        }
+        if (patch.fielderId !== undefined) {
+          ball.fielderId = patch.fielderId || undefined
+        }
+        if (patch.commentary !== undefined) ball.commentary = patch.commentary
+        if (
+          ball.isWicket &&
+          ball.dismissedPlayerId !== undefined &&
+          ball.dismissedPlayerId !== ball.strikerId &&
+          ball.dismissedPlayerId !== ball.nonStrikerId
+        ) {
+          throw new ServiceError(
+            'The dismissed batter must be one of the two at the crease.',
+            'validation',
+          )
+        }
+        ball.editedAt = nowIso()
+        ball.editedByUserId = input.byUserId ?? currentActorId()
+        ball.editNote = note
+        addMatchAudit(
+          match.id,
+          'ball-edited',
+          `Edited ball ${ball.over}.${ball.ballInOver} — ${note}`,
+          {
+            detail: `${before} → ${ballToken(ball)} · ${ball.totalRuns} runs`,
+            byUserId: input.byUserId,
+          },
+        )
+        syncMatchStatus(match.id)
+        store.save()
+        return buildScoringContext(match.id)
+      })
+    },
+    async swapStrike(matchId, byUserId) {
+      return simulate(() => {
+        const lineup = requireScorable(matchId)
+        const context = nextBallFor(lineup)
+        if (!context) {
+          throw new ServiceError(
+            'No batters at the crease to swap.',
+            'validation',
+          )
+        }
+        addMatchEvent(
+          lineup.match.id,
+          'swap-strike',
+          `${playerName(context.strikerId)} and ${playerName(context.nonStrikerId)} swapped ends.`,
+          { inningsId: lineup.innings.id, byUserId },
+        )
+        store.save()
+        return buildScoringContext(matchId)
+      })
+    },
+    async retireBatter(input) {
+      return simulate(() => {
+        const lineup = requireScorable(input.matchId)
+        const context = nextBallFor(lineup)
+        if (!context) {
+          throw new ServiceError('No batters at the crease.', 'validation')
+        }
+        if (!lineup.battingIds.includes(input.playerId)) {
+          throw new ServiceError(
+            'That player is not in the batting XI.',
+            'validation',
+          )
+        }
+        if (
+          input.playerId !== context.strikerId &&
+          input.playerId !== context.nonStrikerId
+        ) {
+          throw new ServiceError(
+            'Only the batters at the crease can retire.',
+            'validation',
+          )
+        }
+        addMatchEvent(
+          lineup.match.id,
+          'retire',
+          `${playerName(input.playerId)} retired${
+            input.returns ? ' hurt and will return at the next wicket' : ''
+          }${input.reason ? ` — ${input.reason}` : ''}.`,
+          {
+            inningsId: lineup.innings.id,
+            payload: {
+              playerId: input.playerId,
+              returns: input.returns,
+              ...(input.reason ? { reason: input.reason } : {}),
+            },
+            byUserId: input.byUserId,
+          },
+        )
+        store.save()
+        return buildScoringContext(input.matchId)
+      })
+    },
+    async retireReturn(input) {
+      return simulate(() => {
+        const lineup = requireScorable(input.matchId)
+        const retired = lineup.actions.some(
+          (action) =>
+            action.type === 'retire' &&
+            action.payload?.playerId === input.playerId,
+        )
+        if (!retired) {
+          throw new ServiceError('That batter has not retired.', 'validation')
+        }
+        addMatchEvent(
+          lineup.match.id,
+          'retire-return',
+          `${playerName(input.playerId)} returns to batting.`,
+          {
+            inningsId: lineup.innings.id,
+            payload: { playerId: input.playerId },
+            byUserId: input.byUserId,
+          },
+        )
+        store.save()
+        return buildScoringContext(input.matchId)
+      })
+    },
+    async recordInterruption(input) {
+      return simulate(() => {
+        const lineup = requireScorable(input.matchId)
+        const reason = requireText(input.reason, 'Interruption reason')
+        if (input.revisedTargetRuns != null) {
+          if (
+            !Number.isInteger(input.revisedTargetRuns) ||
+            input.revisedTargetRuns <= 0
+          ) {
+            throw new ServiceError(
+              'The revised target must be a positive whole number.',
+              'validation',
+            )
+          }
+          const isChase =
+            lineup.innings.kind === 'innings' &&
+            lineup.innings.battingOrder === 2 &&
+            lineup.match.inningsPerSide === 2
+          if (!isChase) {
+            throw new ServiceError(
+              'A revised target applies to the chasing innings only.',
+              'validation',
+            )
+          }
+          lineup.innings.revisedTargetRuns = input.revisedTargetRuns
+        }
+        addMatchEvent(
+          lineup.match.id,
+          'interruption',
+          `Play interrupted — ${reason}${
+            input.revisedTargetRuns != null
+              ? `; revised target ${input.revisedTargetRuns}.`
+              : '.'
+          }`,
+          {
+            inningsId: lineup.innings.id,
+            payload: {
+              reason,
+              ...(input.revisedTargetRuns != null
+                ? { revisedTargetRuns: input.revisedTargetRuns }
+                : {}),
+            },
+            byUserId: input.byUserId,
+          },
+        )
+        addMatchAudit(
+          lineup.match.id,
+          'interruption',
+          `Interruption — ${reason}`,
+          {
+            ...(input.revisedTargetRuns != null
+              ? { detail: `Revised target: ${input.revisedTargetRuns}` }
+              : {}),
+            byUserId: input.byUserId,
+          },
+        )
+        store.save()
+        return buildScoringContext(input.matchId)
+      })
+    },
+    async syncOfflineBalls(matchId) {
+      return simulate(() => {
+        const data = store.get()
+        const match = requireMatch(matchId)
+        const inningsIds = new Set(
+          data.innings.filter((i) => i.matchId === matchId).map((i) => i.id),
+        )
+        let count = 0
+        for (const event of data.ballEvents) {
+          if (
+            inningsIds.has(event.inningsId) &&
+            (event.syncState === 'offline' || event.syncState === 'pending')
+          ) {
+            event.syncState = 'synced'
+            count += 1
+          }
+        }
+        if (count > 0) {
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'match.synced',
+            entityType: 'match',
+            entityId: match.id,
+            entityLabel: `${count} ${count === 1 ? 'delivery' : 'deliveries'} synced`,
+            createdAt: nowIso(),
+          })
+          store.save()
+        }
+        return buildScoringContext(matchId)
       })
     },
   }
@@ -2419,8 +3731,9 @@ function primaryTeamName(data: StoreData, playerId: Id): string {
 function xiReady(data: StoreData, matchId: Id, teamId: Id): boolean {
   return (
     data.matchPlayers.filter(
-      (mp) => mp.matchId === matchId && mp.teamId === teamId && mp.isStartingXI,
-    ).length >= 11
+      (mp) =>
+        mp.matchId === matchId && mp.teamId === teamId && mp.role === 'xi',
+    ).length === 11
   )
 }
 
@@ -2432,7 +3745,7 @@ function hasUnsyncedBalls(data: StoreData, matchId: Id): boolean {
 
 function scoringStateFor(data: StoreData, match: Match): ScoringState {
   if (match.status !== 'live') return 'locked'
-  if (!match.scorerUserId) return 'no-scorer'
+  if (match.scorerUserIds.length === 0) return 'no-scorer'
   return hasUnsyncedBalls(data, match.id) ? 'offline' : 'scoring'
 }
 
@@ -2455,9 +3768,10 @@ function sumRunsWickets(
 function firstInningsAvg(data: StoreData, matches: Match[]): number | null {
   const scores: number[] = []
   for (const match of matches) {
-    const first = [...data.innings]
-      .filter((i) => i.matchId === match.id)
-      .sort((a, b) => a.battingOrder - b.battingOrder)[0]
+    const first = data.innings.find(
+      (i) =>
+        i.matchId === match.id && i.kind === 'innings' && i.battingOrder === 1,
+    )
     if (!first) continue
     scores.push(reduceInnings(first.id).runs)
   }
@@ -2531,21 +3845,23 @@ function createDashboard(): DashboardApi {
         const win = dashboardWindow(range, now)
 
         const live = data.matches.filter(
-          (m) => m.status === 'live' && !m.isArchived,
+          (m) => m.status === 'live' && !m.isArchived && !m.isDraft,
         )
         const upcomingSoon = data.matches.filter(
           (m) =>
-            m.status === 'upcoming' &&
+            (m.status === 'scheduled' || m.status === 'toss-done') &&
             !m.isArchived &&
+            !m.isDraft &&
             Date.parse(m.startsAt) > now &&
             Date.parse(m.startsAt) <= now + 7 * DAY_MS,
         )
         const inRange = data.matches.filter(
-          (m) => !m.isArchived && startsWithin(m, win.from, win.to),
+          (m) =>
+            !m.isArchived && !m.isDraft && startsWithin(m, win.from, win.to),
         )
         const prevRange = win.hasDelta
-          ? data.matches.filter((m) =>
-              startsWithin(m, win.prevFrom, win.prevTo),
+          ? data.matches.filter(
+              (m) => !m.isDraft && startsWithin(m, win.prevFrom, win.prevTo),
             )
           : []
 
@@ -2647,14 +3963,15 @@ function createDashboard(): DashboardApi {
       return simulate(() => {
         const data = store.get()
         const live = data.matches.filter(
-          (m) => m.status === 'live' && !m.isArchived,
+          (m) => m.status === 'live' && !m.isArchived && !m.isDraft,
         )
         return live.map((match): LiveMatchRow => {
-          const summary = toSummary(match)
-          const innings = [...data.innings]
-            .filter((i) => i.matchId === match.id)
-            .sort((a, b) => a.battingOrder - b.battingOrder)
-          const second = innings[1]
+          const second = data.innings.find(
+            (i) =>
+              i.matchId === match.id &&
+              i.kind === 'innings' &&
+              i.battingOrder === 2,
+          )
           let chase: LiveMatchRow['chase']
           if (second) {
             const state = reduceInnings(second.id)
@@ -2673,14 +3990,16 @@ function createDashboard(): DashboardApi {
               }
             }
           }
+          const firstScorerId = match.scorerUserIds[0]
           return {
             match,
             teamA: requireTeam(match.teamAId),
             teamB: requireTeam(match.teamBId),
-            scores: summary.scores ?? [],
+            venueName: data.venues.find((v) => v.id === match.venueId)?.name,
+            scores: matchScores(match) ?? [],
             chase,
-            scorerName: match.scorerUserId
-              ? userNameFor(data, match.scorerUserId)
+            scorerName: firstScorerId
+              ? userNameFor(data, firstScorerId)
               : undefined,
             scoringState: scoringStateFor(data, match),
             hasXI:
@@ -2695,26 +4014,35 @@ function createDashboard(): DashboardApi {
       return simulate(() => {
         const data = store.get()
         const upcoming = data.matches
-          .filter((m) => m.status === 'upcoming' && !m.isArchived)
+          .filter(
+            (m) =>
+              (m.status === 'scheduled' || m.status === 'toss-done') &&
+              !m.isArchived &&
+              !m.isDraft,
+          )
           .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
-        return upcoming.map((match): UpcomingMatchRow => ({
-          match,
-          teamA: requireTeam(match.teamAId),
-          teamB: requireTeam(match.teamBId),
-          tournamentName: match.tournamentId
-            ? data.tournaments.find((t) => t.id === match.tournamentId)?.name
-            : undefined,
-          stage: match.stage,
-          tossConducted: Boolean(match.tossWinnerTeamId),
-          tossWinnerName: match.tossWinnerTeamId
-            ? teamName(match.tossWinnerTeamId)
-            : undefined,
-          xiReadyA: xiReady(data, match.id, match.teamAId),
-          xiReadyB: xiReady(data, match.id, match.teamBId),
-          scorerName: match.scorerUserId
-            ? userNameFor(data, match.scorerUserId)
-            : undefined,
-        }))
+        return upcoming.map((match): UpcomingMatchRow => {
+          const firstScorerId = match.scorerUserIds[0]
+          return {
+            match,
+            teamA: requireTeam(match.teamAId),
+            teamB: requireTeam(match.teamBId),
+            venueName: data.venues.find((v) => v.id === match.venueId)?.name,
+            tournamentName: match.tournamentId
+              ? data.tournaments.find((t) => t.id === match.tournamentId)?.name
+              : undefined,
+            stage: match.stage,
+            tossConducted: Boolean(match.tossWinnerTeamId),
+            tossWinnerName: match.tossWinnerTeamId
+              ? teamName(match.tossWinnerTeamId)
+              : undefined,
+            xiReadyA: xiReady(data, match.id, match.teamAId),
+            xiReadyB: xiReady(data, match.id, match.teamBId),
+            scorerName: firstScorerId
+              ? userNameFor(data, firstScorerId)
+              : undefined,
+          }
+        })
       })
     },
 
@@ -2725,7 +4053,8 @@ function createDashboard(): DashboardApi {
         const items: AttentionItem[] = []
 
         const xiMissing = data.matches.filter((m) => {
-          if (m.status !== 'upcoming' || m.isArchived) return false
+          if (m.isDraft || m.isArchived) return false
+          if (m.status !== 'scheduled' && m.status !== 'toss-done') return false
           const t = Date.parse(m.startsAt)
           if (t <= now || t > now + 48 * HOUR_MS) return false
           return !(
@@ -2745,9 +4074,12 @@ function createDashboard(): DashboardApi {
 
         const noScorer = data.matches.filter(
           (m) =>
-            (m.status === 'upcoming' || m.status === 'live') &&
+            (m.status === 'scheduled' ||
+              m.status === 'toss-done' ||
+              m.status === 'live') &&
             !m.isArchived &&
-            !m.scorerUserId,
+            !m.isDraft &&
+            m.scorerUserIds.length === 0,
         )
         if (noScorer.length > 0) {
           items.push({
@@ -2843,17 +4175,28 @@ function createDashboard(): DashboardApi {
       return simulate(() => {
         const data = store.get()
         const completed = data.matches
-          .filter((m) => m.status === 'completed' && !m.isArchived)
+          .filter(
+            (m) => m.status === 'completed' && !m.isArchived && !m.isDraft,
+          )
           .sort((a, b) => b.startsAt.localeCompare(a.startsAt))
           .slice(0, limit)
         return completed.map((match): RecentResultRow => {
-          const summary = toSummary(match)
+          const entries = data.innings
+            .filter(
+              (i) =>
+                i.matchId === match.id &&
+                i.kind === 'innings' &&
+                i.battingOrder <= 2,
+            )
+            .sort((a, b) => a.battingOrder - b.battingOrder)
+            .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
+          const result = computeMatchResult(match, entries, teamName)
           return {
             match,
             teamA: requireTeam(match.teamAId),
             teamB: requireTeam(match.teamBId),
-            resultDescription: summary.result?.description ?? 'Match completed',
-            winnerTeamId: summary.result?.winnerTeamId ?? null,
+            resultDescription: result?.description ?? 'Match completed',
+            winnerTeamId: result?.winnerTeamId ?? null,
             potmName: match.playerOfMatchId
               ? playerNameFor(data, match.playerOfMatchId)
               : undefined,
@@ -2902,6 +4245,7 @@ export function createDemoServices(): ServiceBundle {
   return {
     auth: createAuth(),
     matches: createMatches(),
+    venues: createVenues(),
     teams: createTeams(),
     players: createPlayers(),
     scoring: createScoring(),

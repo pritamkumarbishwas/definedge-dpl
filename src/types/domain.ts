@@ -112,6 +112,9 @@ export interface Venue {
   orgId: Id
   name: string
   city?: string
+  /** Archives are hidden from lists by default; restore reverses it. */
+  isArchived?: boolean
+  archivedAt?: ISODate
   createdAt: ISODate
 }
 

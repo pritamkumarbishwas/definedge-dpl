@@ -148,7 +148,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         : (matches ?? [])
             .filter((entry) => {
               const haystack =
-                `${entry.teamA.name} ${entry.teamB.name} ${entry.match.venue ?? ''} ${entry.match.format}`.toLowerCase()
+                `${entry.teamA.name} ${entry.teamB.name} ${entry.venue?.name ?? ''} ${entry.match.format}`.toLowerCase()
               return haystack.includes(q)
             })
             .slice(0, MAX_PER_GROUP)
@@ -158,7 +158,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               hint: entry.match.format,
               group: 'Matches',
               icon: Swords,
-              keywords: `${entry.teamA.name} ${entry.teamB.name} ${entry.match.venue ?? ''}`,
+              keywords: `${entry.teamA.name} ${entry.teamB.name} ${entry.venue?.name ?? ''}`,
               run: () => go(`/app/matches/${entry.match.id}`),
             }))
 

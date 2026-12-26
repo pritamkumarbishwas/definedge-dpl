@@ -3,7 +3,7 @@ import { CalendarDays, MapPin } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
 import { cn } from '@/lib/utils'
-import type { MatchSummary } from '@/services'
+import type { MatchListItem } from '@/services'
 import type { MatchStatus } from '@/types/domain'
 
 function formatStartsAt(iso: string): string {
@@ -19,31 +19,31 @@ function formatStartsAt(iso: string): string {
 export function StatusBadge({ status }: { status: MatchStatus }) {
   switch (status) {
     case 'live':
+    case 'innings-break':
       return <Badge variant="live">LIVE</Badge>
-    case 'upcoming':
+    case 'scheduled':
+    case 'toss-done':
       return <Badge variant="info">Upcoming</Badge>
     case 'completed':
       return <Badge variant="success">Final</Badge>
-    case 'no-result':
-      return <Badge variant="neutral">No result</Badge>
     case 'abandoned':
       return <Badge variant="neutral">Abandoned</Badge>
+    case 'cancelled':
+      return <Badge variant="neutral">Cancelled</Badge>
   }
 }
 
 export function MatchCard({
-  summary,
+  entry,
   className,
 }: {
-  summary: MatchSummary
+  entry: MatchListItem
   className?: string
 }) {
-  const { match, teamA, teamB, scores, result } = summary
+  const { match, teamA, teamB, venue, scores, result } = entry
   const { status } = match
-  const hasScores =
-    (status === 'live' || status === 'completed') &&
-    !!scores &&
-    scores.length > 0
+  const isUpcoming = status === 'scheduled' || status === 'toss-done'
+  const hasScores = !!scores && scores.length > 0
 
   return (
     <Card className={cn('h-full', className)}>
@@ -90,7 +90,7 @@ export function MatchCard({
           </p>
         ) : null}
 
-        {status === 'upcoming' ? (
+        {isUpcoming ? (
           <p className="flex items-center gap-1.5 text-caption text-muted">
             <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
             {formatStartsAt(match.startsAt)}
@@ -100,7 +100,9 @@ export function MatchCard({
         <p className="mt-auto flex flex-wrap items-center gap-1.5 text-caption text-muted">
           <MapPin className="size-3.5 shrink-0" aria-hidden="true" />
           <span>
-            {match.city ? `${match.venue}, ${match.city}` : match.venue}
+            {venue
+              ? `${venue.name}${venue.city ? `, ${venue.city}` : ''}`
+              : 'Venue TBC'}
           </span>
           <span aria-hidden="true">·</span>
           <span>{match.format}</span>

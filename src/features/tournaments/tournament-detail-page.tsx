@@ -457,7 +457,7 @@ export function TournamentDetailPage() {
                         className="group block h-full rounded-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                       >
                         <MatchCard
-                          summary={entry}
+                          entry={entry}
                           className="transition-colors group-hover:border-primary"
                         />
                       </Link>

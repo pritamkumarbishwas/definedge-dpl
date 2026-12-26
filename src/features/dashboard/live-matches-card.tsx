@@ -49,10 +49,12 @@ function LiveMatchItem({ row }: { row: LiveMatchRow }) {
           </button>
           <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-muted">
             <Badge variant="neutral">{row.match.format}</Badge>
-            <span className="inline-flex items-center gap-1">
-              <MapPin className="size-3" aria-hidden="true" />
-              {row.match.venue}
-            </span>
+            {row.venueName ? (
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="size-3" aria-hidden="true" />
+                {row.venueName}
+              </span>
+            ) : null}
             <span>{formatMatchStart(row.match.startsAt, timeZone)}</span>
           </div>
         </div>

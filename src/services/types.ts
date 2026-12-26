@@ -630,6 +630,7 @@ export interface LiveMatchRow {
   match: Match
   teamA: Team
   teamB: Team
+  venueName?: string
   scores: InningsScore[]
   /** Present while the chasing side is still short of the target. */
   chase?: {
@@ -650,6 +651,7 @@ export interface UpcomingMatchRow {
   match: Match
   teamA: Team
   teamB: Team
+  venueName?: string
   tournamentName?: string
   stage?: string
   tossConducted: boolean

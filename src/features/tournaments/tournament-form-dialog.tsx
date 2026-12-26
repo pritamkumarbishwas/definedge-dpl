@@ -16,6 +16,7 @@ const FORMAT_OPTIONS = [
   { value: 'T10', label: 'T10' },
   { value: 'T20', label: 'T20' },
   { value: 'ODI', label: 'ODI' },
+  { value: 'TEST', label: 'Test' },
   { value: 'CUSTOM', label: 'Custom' },
 ] as const
 
@@ -26,7 +27,7 @@ const tournamentSchema = z
       .trim()
       .min(1, 'Tournament name is required')
       .max(80, 'Keep the name under 80 characters'),
-    format: z.enum(['T10', 'T20', 'ODI', 'CUSTOM']),
+    format: z.enum(['T10', 'T20', 'ODI', 'TEST', 'CUSTOM']),
     teamIds: z
       .array(z.string())
       .refine((ids) => ids.length >= 2, 'Select at least two teams'),

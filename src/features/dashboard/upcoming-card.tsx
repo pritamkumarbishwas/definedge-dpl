@@ -33,10 +33,12 @@ function UpcomingMatchItem({ row }: { row: UpcomingMatchRow }) {
               <CalendarDays className="size-3" aria-hidden="true" />
               {formatMatchStart(row.match.startsAt, timeZone)}
             </span>
-            <span className="inline-flex items-center gap-1">
-              <MapPin className="size-3" aria-hidden="true" />
-              {row.match.venue}
-            </span>
+            {row.venueName ? (
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="size-3" aria-hidden="true" />
+                {row.venueName}
+              </span>
+            ) : null}
           </div>
         </div>
         {row.tournamentName ? (
