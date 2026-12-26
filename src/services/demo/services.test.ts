@@ -359,7 +359,7 @@ describe('scoring service', () => {
     // The status flip must be persisted too, or a fresh page load resurrects
     // the stale "live" badge (regression: save ran before the sync).
     const persisted = JSON.parse(
-      window.localStorage.getItem('crickethub.demo.data.v2') ?? '{}',
+      window.localStorage.getItem('crickethub.demo.data.v3') ?? '{}',
     ) as { matches: { id: string; status: string }[] }
     expect(persisted.matches.find((m) => m.id === 'match-m1')?.status).toBe(
       'completed',
@@ -831,5 +831,180 @@ describe('settings preferences', () => {
         services.settings.setPreferences({ timezone: 'Mars/Olympus' }),
       ),
     ).rejects.toBeInstanceOf(ServiceError)
+  })
+})
+
+describe('dashboard service', () => {
+  const services = createDemoServices()
+
+  beforeEach(() => {
+    // Pin the clock so range windows, the 48h attention window and the
+    // injury-return comparisons are deterministic regardless of the host time.
+    vi.setSystemTime(new Date('2026-12-26T12:00:00.000Z'))
+  })
+
+  it('returns eight stat cards in a stable order', async () => {
+    const cards = await call(() => services.dashboard.getStats('season'))
+    expect(cards).toHaveLength(8)
+    expect(cards.map((card) => card.key)).toEqual([
+      'live',
+      'upcoming',
+      'played',
+      'teams',
+      'players',
+      'runs',
+      'wickets',
+      'avg',
+    ])
+  })
+
+  it('counts live, upcoming and played matches for the season', async () => {
+    const cards = await call(() => services.dashboard.getStats('season'))
+    const byKey = new Map(cards.map((card) => [card.key, card]))
+    expect(byKey.get('live')?.value).toBe('2')
+    expect(byKey.get('upcoming')?.value).toBe('2')
+    expect(byKey.get('played')?.value).toBe('3')
+    expect(byKey.get('teams')?.value).toBe('5')
+  })
+
+  it('omits deltas for the season and today ranges', async () => {
+    const season = await call(() => services.dashboard.getStats('season'))
+    expect(season.every((card) => card.delta === undefined)).toBe(true)
+
+    const today = await call(() => services.dashboard.getStats('today'))
+    expect(today.every((card) => card.delta === undefined)).toBe(true)
+    const byKey = new Map(today.map((card) => [card.key, card]))
+    expect(byKey.get('played')?.value).toBe('0')
+    expect(byKey.get('avg')?.value).toBe('—')
+  })
+
+  it('adds deltas to the range-based cards for a rolling window', async () => {
+    const cards = await call(() => services.dashboard.getStats('last30d'))
+    const byKey = new Map(cards.map((card) => [card.key, card]))
+    expect(byKey.get('played')?.delta).not.toBeUndefined()
+    expect(byKey.get('runs')?.delta).not.toBeUndefined()
+    expect(byKey.get('wickets')?.delta).not.toBeUndefined()
+    expect(byKey.get('played')?.deltaLabel).toBe('vs previous 30 days')
+    expect(byKey.get('live')?.delta).toBeUndefined()
+    expect(byKey.get('teams')?.delta).toBeUndefined()
+  })
+
+  it('links aggregate cards to completed matches', async () => {
+    const cards = await call(() => services.dashboard.getStats('season'))
+    const byKey = new Map(cards.map((card) => [card.key, card]))
+    expect(byKey.get('runs')?.to).toBe('/app/matches?status=completed')
+    expect(byKey.get('wickets')?.to).toBe('/app/matches?status=completed')
+    expect(byKey.get('avg')?.to).toBe('/app/matches?status=completed')
+    expect(byKey.get('live')?.to).toBe('/app/matches?status=live')
+  })
+
+  it('lists the two live matches with chase and scoring state', async () => {
+    const rows = await call(() => services.dashboard.getLiveMatches())
+    expect(rows).toHaveLength(2)
+    expect(rows.map((row) => row.match.id)).toEqual(['match-m1', 'match-m2'])
+
+    const m1 = rows[0]
+    expect(m1.chase?.target).toBe(169)
+    expect(m1.chase?.runsRequired).toBe(27)
+    expect(m1.chase?.ballsRemaining).toBe(22)
+    expect(m1.scoringState).toBe('offline')
+
+    const m2 = rows[1]
+    expect(m2.scoringState).toBe('scoring')
+  })
+
+  it('lists upcoming matches sorted by start time', async () => {
+    const rows = await call(() => services.dashboard.getUpcomingMatches())
+    expect(rows.map((row) => row.match.id)).toEqual([
+      'match-u2',
+      'match-u1',
+      'match-u3',
+    ])
+
+    const u2 = rows[0]
+    expect(u2.tournamentName).toBeUndefined()
+    expect(u2.scorerName).toBeUndefined()
+    expect(u2.xiReadyA).toBe(false)
+    expect(u2.xiReadyB).toBe(false)
+
+    const u1 = rows[1]
+    expect(u1.stage).toBe('League')
+    expect(u1.tournamentName).toBeTruthy()
+    expect(u1.scorerName).toBeTruthy()
+  })
+
+  it('surfaces every attention kind with accurate counts', async () => {
+    const items = await call(() => services.dashboard.getAttention())
+    expect(items.map((item) => item.kind)).toEqual([
+      'xi-missing',
+      'no-scorer',
+      'claim-pending',
+      'unsynced-balls',
+      'injury-due',
+      'tournament-no-fixtures',
+      'guest-players',
+    ])
+
+    const byKind = new Map(items.map((item) => [item.kind, item]))
+    expect(byKind.get('xi-missing')?.count).toBe(1)
+    expect(byKind.get('no-scorer')?.count).toBe(2)
+    expect(byKind.get('unsynced-balls')?.count).toBe(1)
+    expect(byKind.get('injury-due')?.count).toBe(2)
+    expect(byKind.get('tournament-no-fixtures')?.count).toBe(1)
+
+    const data = store.get()
+    const pending = data.squadClaims.filter(
+      (c) => c.status === 'pending',
+    ).length
+    expect(byKind.get('claim-pending')?.count).toBe(pending)
+    const guests = data.teamPlayers.filter((tp) => tp.isGuest).length
+    expect(byKind.get('guest-players')?.count).toBe(guests)
+  })
+
+  it('returns recent results newest first with player of the match', async () => {
+    const rows = await call(() => services.dashboard.getRecentResults(5))
+    expect(rows).toHaveLength(3)
+    expect(rows.map((row) => row.match.id)).toEqual([
+      'match-c4',
+      'match-c1',
+      'match-c3',
+    ])
+
+    const c1 = rows.find((row) => row.match.id === 'match-c1')
+    expect(c1?.winnerTeamId).toBeNull()
+    expect(c1?.resultDescription).toBe('Match tied')
+    expect(c1?.potmName).toBeUndefined()
+
+    const c3 = rows.find((row) => row.match.id === 'match-c3')
+    expect(c3?.winnerTeamId).toBe('team-titans')
+    expect(c3?.resultDescription).toBe('Titans CC won by 15 runs')
+    expect(c3?.potmName).toBeTruthy()
+  })
+
+  it('ranks top run and wicket performers', async () => {
+    const leaders = await call(() =>
+      services.dashboard.getTopPerformers('season'),
+    )
+    expect(leaders.runs.length).toBeGreaterThan(0)
+    expect(leaders.wickets.length).toBeGreaterThan(0)
+    expect(leaders.runs[0].rank).toBe(1)
+    expect(leaders.runs[0].value).toBeGreaterThanOrEqual(
+      leaders.runs[1]?.value ?? 0,
+    )
+    expect(leaders.runs[0].playerName).toBeTruthy()
+    expect(leaders.runs[0].teamName).toBeTruthy()
+  })
+
+  it('plots runs per completed match in chronological order', async () => {
+    const points = await call(() => services.dashboard.getRunsPerMatch(10))
+    expect(points.map((point) => point.matchId)).toEqual([
+      'match-c3',
+      'match-c1',
+      'match-c4',
+    ])
+    for (const point of points) {
+      expect(point.runs).toBeGreaterThan(0)
+      expect(point.label).toContain(' v ')
+    }
   })
 })

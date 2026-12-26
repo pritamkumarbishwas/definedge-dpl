@@ -367,6 +367,136 @@ export interface UsersApi {
 }
 
 // ---------------------------------------------------------------------------
+// Dashboard analytics
+// ---------------------------------------------------------------------------
+
+/**
+ * Reporting window selected on the dashboard. Ranges filter matches by their
+ * `startsAt` instant; the service computes the window (and the preceding
+ * equal-length window used for deltas) from the current time.
+ */
+export type DashboardRange = 'today' | 'last7d' | 'last30d' | 'season'
+
+/** One of the eight headline stat cards, pre-formatted for display. */
+export interface StatCard {
+  key: string
+  label: string
+  /** Formatted display value, e.g. "3", "1,248" or "146.3". */
+  value: string
+  /** Supporting caption, e.g. "In play now". */
+  hint?: string
+  /** Signed change versus the preceding window; absent when no delta applies. */
+  delta?: number
+  /** Comparison caption rendered after the delta, e.g. "vs previous 30 days". */
+  deltaLabel?: string
+  /** Deep link target; absent renders the card non-clickable. */
+  to?: string
+}
+
+/** Live scoring connection state, derived from status, scorer and sync flags. */
+export type ScoringState = 'scoring' | 'offline' | 'no-scorer' | 'locked'
+
+/** A live match row with score, chase context and scoring state. */
+export interface LiveMatchRow {
+  match: Match
+  teamA: Team
+  teamB: Team
+  scores: InningsScore[]
+  /** Present while the chasing side is still short of the target. */
+  chase?: {
+    teamId: Id
+    teamName: string
+    target: number
+    runsRequired: number
+    ballsRemaining: number
+  }
+  scorerName?: string
+  scoringState: ScoringState
+  /** True when both sides have a full starting XI. */
+  hasXI: boolean
+}
+
+/** An upcoming fixture row with toss, XI and scorer readiness. */
+export interface UpcomingMatchRow {
+  match: Match
+  teamA: Team
+  teamB: Team
+  tournamentName?: string
+  stage?: string
+  tossConducted: boolean
+  tossWinnerName?: string
+  xiReadyA: boolean
+  xiReadyB: boolean
+  scorerName?: string
+}
+
+/** The seven dashboard attention categories. */
+export type AttentionKind =
+  | 'xi-missing'
+  | 'no-scorer'
+  | 'claim-pending'
+  | 'unsynced-balls'
+  | 'injury-due'
+  | 'tournament-no-fixtures'
+  | 'guest-players'
+
+export interface AttentionItem {
+  id: string
+  kind: AttentionKind
+  title: string
+  description: string
+  count: number
+  /** Deep link for the item; absent when purely informational. */
+  to?: string
+}
+
+/** A recent completed result with its optional player of the match. */
+export interface RecentResultRow {
+  match: Match
+  teamA: Team
+  teamB: Team
+  resultDescription: string
+  winnerTeamId: Id | null
+  potmName?: string
+}
+
+/** A leader for one of the top-performer tabs. */
+export interface PerformerLeader {
+  rank: number
+  playerId: Id
+  playerName: string
+  teamName: string
+  /** Total runs or wickets inside the range. */
+  value: number
+  /** Distinct matches the player appeared in inside the range. */
+  matches: number
+}
+
+export interface TopPerformers {
+  runs: PerformerLeader[]
+  wickets: PerformerLeader[]
+}
+
+/** A point on the runs-per-match chart. */
+export interface RunsPerMatchPoint {
+  matchId: Id
+  label: string
+  runs: number
+}
+
+export interface DashboardApi {
+  /** The eight headline cards with deltas for range-based aggregates. */
+  getStats(range: DashboardRange): Promise<StatCard[]>
+  getLiveMatches(): Promise<LiveMatchRow[]>
+  getUpcomingMatches(): Promise<UpcomingMatchRow[]>
+  /** Only categories with at least one item, most urgent first. */
+  getAttention(): Promise<AttentionItem[]>
+  getRecentResults(limit?: number): Promise<RecentResultRow[]>
+  getTopPerformers(range: DashboardRange): Promise<TopPerformers>
+  getRunsPerMatch(limit?: number): Promise<RunsPerMatchPoint[]>
+}
+
+// ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 
@@ -412,6 +542,7 @@ export interface ServiceBundle {
   claims: ClaimsApi
   activity: ActivityApi
   users: UsersApi
+  dashboard: DashboardApi
 }
 
 /** Re-exported for convenience so feature code imports status from one place. */

@@ -78,6 +78,12 @@ export interface Player {
   phone?: string
   /** Uploaded player photo, stored as a data URL in the demo store. */
   photoUrl?: string
+  /**
+   * Expected return-from-injury date (ISO-8601). When this instant is in the
+   * past the player is due back, which the dashboard surfaces as an attention
+   * item.
+   */
+  injuryReturnDate?: ISODate
   /** Archives are hidden from lists by default; restore reverses it. */
   isArchived?: boolean
   archivedAt?: ISODate
@@ -122,6 +128,13 @@ export interface Match {
   tossDecision?: 'bat' | 'bowl'
   /** Scorer assigned to the match; absent means "no scorer". */
   scorerUserId?: Id
+  /**
+   * Tournament stage label for matches inside a tournament, e.g. "League" or
+   * "Semifinal". Absent for friendlies.
+   */
+  stage?: string
+  /** Player of the match, set for decided completed matches. */
+  playerOfMatchId?: Id
   /** Archives are hidden from lists by default; restore reverses it. */
   isArchived?: boolean
   archivedAt?: ISODate
@@ -179,6 +192,12 @@ export interface BallEvent {
   isFreeHit: boolean
   /** Undo marks an event voided instead of deleting it. */
   isVoided: boolean
+  /**
+   * Delivery sync state. Seeded deliveries are synced; a live scorer that lost
+   * connectivity leaves recent balls "pending" or "offline", which the dashboard
+   * surfaces as unsynced balls and an "Offline" scoring state.
+   */
+  syncState?: 'synced' | 'pending' | 'offline'
   recordedAt: ISODate
   recordedByUserId?: Id
   commentary?: string

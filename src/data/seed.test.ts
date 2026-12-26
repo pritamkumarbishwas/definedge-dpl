@@ -18,7 +18,7 @@ describe('seed data integrity', () => {
     expect(seed.users).toHaveLength(12)
     expect(seed.orgMembers).toHaveLength(12)
     expect(seed.matches).toHaveLength(9)
-    expect(seed.tournaments).toHaveLength(1)
+    expect(seed.tournaments).toHaveLength(2)
   })
 
   it('references valid teams and matches', () => {
@@ -161,5 +161,67 @@ describe('notifications, claims and activity seed', () => {
       expect(entry.action).toBeTruthy()
       expect(entry.createdAt).toBeTruthy()
     }
+  })
+})
+
+describe('dashboard seed fields', () => {
+  it('assigns a player of the match to decided completed fixtures only', () => {
+    const byId = new Map(seed.matches.map((m) => [m.id, m]))
+    const playerIds = new Set(seed.players.map((p) => p.id))
+
+    // c3 (Titans by 15) and c4 (Lions by 6 wkt) have a clear winner.
+    expect(byId.get('match-c3')?.playerOfMatchId).toBeTruthy()
+    expect(byId.get('match-c4')?.playerOfMatchId).toBeTruthy()
+    expect(playerIds.has(byId.get('match-c3')!.playerOfMatchId!)).toBe(true)
+    expect(playerIds.has(byId.get('match-c4')!.playerOfMatchId!)).toBe(true)
+
+    // c1 is a tie and c2 has no result, so neither carries a POTM.
+    expect(byId.get('match-c1')?.playerOfMatchId).toBeUndefined()
+    expect(byId.get('match-c2')?.playerOfMatchId).toBeUndefined()
+    // Upcoming and live matches never carry a POTM.
+    expect(byId.get('match-m1')?.playerOfMatchId).toBeUndefined()
+    expect(byId.get('match-u1')?.playerOfMatchId).toBeUndefined()
+  })
+
+  it('seeds injury return dates on a few players', () => {
+    const injured = seed.players.filter((p) => p.injuryReturnDate)
+    expect(injured).toHaveLength(3)
+    const ids = new Set(injured.map((p) => p.id))
+    expect(ids.has('player-falcons-3')).toBe(true)
+    expect(ids.has('player-lions-5')).toBe(true)
+    expect(ids.has('player-titans-7')).toBe(true)
+  })
+
+  it('marks the last three chase deliveries of match-m1 offline', () => {
+    const chase = eventsFor('match-m1-innings-2')
+    const offline = chase.filter((e) => e.syncState === 'offline')
+    expect(offline).toHaveLength(3)
+    // The offline balls are the final deliveries of the innings.
+    const lastThree = chase.slice(-3).map((e) => e.id)
+    expect(offline.map((e) => e.id)).toEqual(lastThree)
+    // No other match carries unsynced balls.
+    const othersOffline = seed.ballEvents.filter(
+      (e) => e.syncState && e.inningsId !== 'match-m1-innings-2',
+    )
+    expect(othersOffline).toHaveLength(0)
+  })
+
+  it('labels Winter Cup matches with a stage and leaves friendlies bare', () => {
+    const byId = new Map(seed.matches.map((m) => [m.id, m]))
+    expect(byId.get('match-m1')?.stage).toBe('League')
+    expect(byId.get('match-c3')?.stage).toBe('League')
+    expect(byId.get('match-u1')?.stage).toBe('League')
+    expect(byId.get('match-m2')?.stage).toBeUndefined()
+    expect(byId.get('match-c4')?.stage).toBeUndefined()
+  })
+
+  it('has a tournament with no fixtures for the attention feed', () => {
+    const matchTournamentIds = new Set(
+      seed.matches.map((m) => m.tournamentId).filter(Boolean),
+    )
+    const fixtureless = seed.tournaments.filter(
+      (t) => !matchTournamentIds.has(t.id),
+    )
+    expect(fixtureless.map((t) => t.id)).toContain('tournament-summer-series')
   })
 })

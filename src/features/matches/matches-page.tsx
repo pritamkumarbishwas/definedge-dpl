@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Plus } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -47,7 +47,30 @@ export function MatchesPage() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
   const timeZone = useTimeZone()
-  const [statusFilter, setStatusFilter] = useState<MatchStatus | 'all'>('all')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const statusFilter = useMemo<MatchStatus | 'all'>(() => {
+    const value = searchParams.get('status')
+    return STATUS_FILTERS.some((filter) => filter.value === value)
+      ? (value as MatchStatus | 'all')
+      : 'all'
+  }, [searchParams])
+  const setStatusFilter = useCallback(
+    (value: MatchStatus | 'all') => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (value === 'all') {
+            next.delete('status')
+          } else {
+            next.set('status', value)
+          }
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
   const [includeArchived, setIncludeArchived] = useState(false)
   const [formOpen, setFormOpen] = useState(false)
   const [editingMatch, setEditingMatch] = useState<Match | undefined>(undefined)

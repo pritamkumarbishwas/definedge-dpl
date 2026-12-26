@@ -163,7 +163,18 @@ const BOWLING_STYLES = [
   'right-arm off-break',
   'left-arm orthodox',
   'right-arm fast',
-]
+] as const
+
+/**
+ * Seeded injury return dates so the dashboard's "due back" attention item is
+ * non-zero. Two dates are in the past relative to the demo's December 2026
+ * reference (return due / overdue); one is in the future.
+ */
+const INJURY_RETURN_DATES: Record<string, string> = {
+  'player-falcons-3': '2026-12-20T00:00:00.000Z',
+  'player-lions-5': '2026-12-22T00:00:00.000Z',
+  'player-titans-7': '2027-01-05T00:00:00.000Z',
+}
 
 function makeName(rng: Rng): string {
   return `${pick(rng, FIRST_NAMES)} ${pick(rng, LAST_NAMES)}`
@@ -196,6 +207,8 @@ interface MatchDef {
   scorerUserId?: string
   tossWinnerTeamId?: string
   tossDecision?: 'bat' | 'bowl'
+  /** Tournament stage label, e.g. "League"; absent for friendlies. */
+  stage?: string
   hasXI: boolean
   innings: InningsSpec[]
   events?: Array<{ type: MatchEvent['type']; message: string }>
@@ -210,6 +223,7 @@ const MATCH_DEFS: MatchDef[] = [
     startsAt: '2026-12-24T09:30:00.000Z',
     status: 'live',
     tournamentId: 'tournament-winter-cup',
+    stage: 'League',
     scorerUserId: 'user-meera',
     tossWinnerTeamId: TITANS,
     tossDecision: 'bat',
@@ -347,6 +361,7 @@ const MATCH_DEFS: MatchDef[] = [
     startsAt: '2026-12-08T09:30:00.000Z',
     status: 'completed',
     tournamentId: 'tournament-winter-cup',
+    stage: 'League',
     scorerUserId: 'user-kabir',
     tossWinnerTeamId: LIONS,
     tossDecision: 'bowl',
@@ -416,6 +431,7 @@ const MATCH_DEFS: MatchDef[] = [
     startsAt: '2026-12-30T09:30:00.000Z',
     status: 'upcoming',
     tournamentId: 'tournament-winter-cup',
+    stage: 'League',
     scorerUserId: 'user-meera',
     hasXI: true,
     innings: [],
@@ -425,7 +441,7 @@ const MATCH_DEFS: MatchDef[] = [
     teamAId: TITANS,
     teamBId: HAWKS,
     venue: 'Riverside Ground',
-    startsAt: '2027-01-04T09:30:00.000Z',
+    startsAt: '2026-12-27T09:30:00.000Z',
     status: 'upcoming',
     hasXI: false,
     innings: [],
@@ -441,6 +457,42 @@ const MATCH_DEFS: MatchDef[] = [
     innings: [],
   },
 ]
+
+/**
+ * Player of the match: the top run-scorer from the winning side, derived from
+ * the simulated deliveries so the value is computed rather than hard-coded.
+ * Returns undefined for ties and matches without two innings.
+ */
+function computePlayerOfMatch(
+  def: MatchDef,
+  matchBallEvents: BallEvent[],
+  playerIdsByTeam: Map<string, string[]>,
+): string | undefined {
+  if (def.status !== 'completed' || def.innings.length < 2) return undefined
+  const first = def.innings[0]
+  const second = def.innings[1]
+  if (!first || !second || second.runs === first.runs) return undefined
+
+  const winnerTeamId =
+    second.runs > first.runs ? second.battingTeamId : first.battingTeamId
+  const winnerIds = new Set(playerIdsByTeam.get(winnerTeamId) ?? [])
+
+  const runsByPlayer = new Map<string, number>()
+  for (const event of matchBallEvents) {
+    if (event.isVoided) continue
+    runsByPlayer.set(
+      event.strikerId,
+      (runsByPlayer.get(event.strikerId) ?? 0) + event.runsOffBat,
+    )
+  }
+
+  let best: { playerId: string; runs: number } | undefined
+  for (const [playerId, runs] of runsByPlayer) {
+    if (!winnerIds.has(playerId)) continue
+    if (!best || runs > best.runs) best = { playerId, runs }
+  }
+  return best?.playerId
+}
 
 export function createSeedData(): SeedData {
   const rng = createRng(0xc0ffee)
@@ -511,6 +563,7 @@ export function createSeedData(): SeedData {
         isMinor,
         profilePrivate: isMinor,
         email: isGuest || isMinor ? undefined : makeEmail(name),
+        injuryReturnDate: INJURY_RETURN_DATES[id],
         createdAt: CREATED_AT,
       })
 
@@ -542,6 +595,20 @@ export function createSeedData(): SeedData {
       pointsPerTie: 1,
       createdAt: CREATED_AT,
     },
+    {
+      // Created but never scheduled — drives the "no fixtures" attention item.
+      id: 'tournament-summer-series',
+      orgId: organization.id,
+      name: 'Summer Series',
+      format: 'ODI',
+      teamIds: [FALCONS, HAWKS, EAGLES],
+      venue: 'Riverside Ground',
+      startDate: '2027-02-01',
+      endDate: '2027-03-15',
+      pointsPerWin: 2,
+      pointsPerTie: 1,
+      createdAt: CREATED_AT,
+    },
   ]
 
   const matches: Match[] = []
@@ -551,7 +618,7 @@ export function createSeedData(): SeedData {
   const matchEvents: MatchEvent[] = []
 
   for (const def of MATCH_DEFS) {
-    matches.push({
+    const match: Match = {
       id: def.id,
       orgId: organization.id,
       tournamentId: def.tournamentId,
@@ -565,8 +632,10 @@ export function createSeedData(): SeedData {
       tossWinnerTeamId: def.tossWinnerTeamId,
       tossDecision: def.tossDecision,
       scorerUserId: def.scorerUserId,
+      stage: def.stage,
       createdAt: CREATED_AT,
-    })
+    }
+    matches.push(match)
 
     if (def.hasXI) {
       for (const teamId of [def.teamAId, def.teamBId]) {
@@ -614,6 +683,22 @@ export function createSeedData(): SeedData {
           recordedByUserId: def.scorerUserId,
         }),
       )
+    }
+
+    const matchEventsForMatch = ballEvents.filter((event) =>
+      event.inningsId.startsWith(`${def.id}-innings-`),
+    )
+
+    const potm = computePlayerOfMatch(def, matchEventsForMatch, playerIdsByTeam)
+    if (potm) match.playerOfMatchId = potm
+
+    // Seed a few offline deliveries on the live chase so the dashboard can show
+    // an "Offline" scoring state and an unsynced-balls attention item.
+    if (def.id === 'match-m1') {
+      const chase = matchEventsForMatch.filter((event) =>
+        event.inningsId.endsWith('-innings-2'),
+      )
+      for (const event of chase.slice(-3)) event.syncState = 'offline'
     }
 
     for (const [index, event] of (def.events ?? []).entries()) {

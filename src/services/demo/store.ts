@@ -3,9 +3,10 @@ import { createSeedData, type SeedData } from '@/data/seed'
 import { ServiceError } from '../types'
 import { devControls } from '../dev-controls'
 
-// v2 adds notifications, squad claims and the activity log to the seed shape;
-// older persisted payloads are ignored and reseeded.
-const DATA_KEY = 'crickethub.demo.data.v2'
+// v3 adds dashboard-support fields (injury return dates, ball sync state,
+// player of the match, tournament stage) plus a fixtures-less tournament; older
+// persisted payloads are ignored and reseeded.
+const DATA_KEY = 'crickethub.demo.data.v3'
 
 let cache: SeedData | null = null
 

@@ -25,6 +25,17 @@ import {
   type AuthApi,
   type AuthSession,
   type ClaimsApi,
+  type AttentionItem,
+  type DashboardApi,
+  type DashboardRange,
+  type LiveMatchRow,
+  type PerformerLeader,
+  type RecentResultRow,
+  type RunsPerMatchPoint,
+  type ScoringState,
+  type StatCard,
+  type TopPerformers,
+  type UpcomingMatchRow,
   type MatchesApi,
   type MatchDetail,
   type MatchInput,
@@ -1725,6 +1736,568 @@ function createUsers(): UsersApi {
 }
 
 // ---------------------------------------------------------------------------
+// Dashboard analytics
+// ---------------------------------------------------------------------------
+
+type StoreData = ReturnType<typeof store.get>
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+
+interface WindowBounds {
+  from: number
+  to: number
+  prevFrom: number
+  prevTo: number
+  hasDelta: boolean
+  deltaLabel?: string
+}
+
+/**
+ * Resolve a dashboard range into an absolute [from, to] window plus the
+ * preceding equal-length window used for deltas. Deltas are only meaningful for
+ * the rolling 7/30-day ranges, so "today" and "season" opt out.
+ */
+function dashboardWindow(range: DashboardRange, now: number): WindowBounds {
+  const to = now
+  let from: number
+  let hasDelta = false
+  let deltaLabel: string | undefined
+  switch (range) {
+    case 'today': {
+      const d = new Date(now)
+      from = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+      break
+    }
+    case 'last7d':
+      from = now - 7 * DAY_MS
+      hasDelta = true
+      deltaLabel = 'vs previous 7 days'
+      break
+    case 'last30d':
+      from = now - 30 * DAY_MS
+      hasDelta = true
+      deltaLabel = 'vs previous 30 days'
+      break
+    case 'season':
+      from = 0
+      break
+  }
+  const span = to - from
+  return {
+    from,
+    to,
+    prevFrom: from - span,
+    prevTo: from,
+    hasDelta,
+    deltaLabel,
+  }
+}
+
+function startsWithin(match: Match, from: number, to: number): boolean {
+  const t = Date.parse(match.startsAt)
+  return t >= from && t <= to
+}
+
+function matchBallEventsFor(data: StoreData, matchId: Id): BallEvent[] {
+  const inningsIds = new Set(
+    data.innings.filter((i) => i.matchId === matchId).map((i) => i.id),
+  )
+  return data.ballEvents.filter((e) => inningsIds.has(e.inningsId))
+}
+
+function userNameFor(data: StoreData, userId: Id): string {
+  return data.users.find((u) => u.id === userId)?.name ?? 'Unknown'
+}
+
+function playerNameFor(data: StoreData, playerId: Id): string {
+  return data.players.find((p) => p.id === playerId)?.name ?? 'Unknown'
+}
+
+function primaryTeamName(data: StoreData, playerId: Id): string {
+  const registration = data.teamPlayers.find((tp) => tp.playerId === playerId)
+  return registration ? teamName(registration.teamId) : '—'
+}
+
+function xiReady(data: StoreData, matchId: Id, teamId: Id): boolean {
+  return (
+    data.matchPlayers.filter(
+      (mp) => mp.matchId === matchId && mp.teamId === teamId && mp.isStartingXI,
+    ).length >= 11
+  )
+}
+
+function hasUnsyncedBalls(data: StoreData, matchId: Id): boolean {
+  return matchBallEventsFor(data, matchId).some(
+    (e) => e.syncState === 'offline' || e.syncState === 'pending',
+  )
+}
+
+function scoringStateFor(data: StoreData, match: Match): ScoringState {
+  if (match.status !== 'live') return 'locked'
+  if (!match.scorerUserId) return 'no-scorer'
+  return hasUnsyncedBalls(data, match.id) ? 'offline' : 'scoring'
+}
+
+function sumRunsWickets(
+  data: StoreData,
+  matches: Match[],
+): { runs: number; wickets: number } {
+  let runs = 0
+  let wickets = 0
+  for (const match of matches) {
+    for (const event of matchBallEventsFor(data, match.id)) {
+      if (event.isVoided) continue
+      runs += event.totalRuns
+      if (event.isWicket) wickets += 1
+    }
+  }
+  return { runs, wickets }
+}
+
+function firstInningsAvg(data: StoreData, matches: Match[]): number | null {
+  const scores: number[] = []
+  for (const match of matches) {
+    const first = [...data.innings]
+      .filter((i) => i.matchId === match.id)
+      .sort((a, b) => a.battingOrder - b.battingOrder)[0]
+    if (!first) continue
+    scores.push(reduceInnings(first.id).runs)
+  }
+  if (scores.length === 0) return null
+  return scores.reduce((sum, n) => sum + n, 0) / scores.length
+}
+
+function topPerformers(
+  data: StoreData,
+  matches: Match[],
+  limit = 5,
+): TopPerformers {
+  const runsMap = new Map<string, number>()
+  const wicketMap = new Map<string, number>()
+  const appeared = new Map<string, Set<string>>()
+
+  const appear = (playerId: Id, matchId: Id): void => {
+    let set = appeared.get(playerId)
+    if (!set) {
+      set = new Set()
+      appeared.set(playerId, set)
+    }
+    set.add(matchId)
+  }
+
+  for (const match of matches) {
+    for (const event of matchBallEventsFor(data, match.id)) {
+      if (event.isVoided) continue
+      appear(event.strikerId, match.id)
+      appear(event.nonStrikerId, match.id)
+      appear(event.bowlerId, match.id)
+      if (event.dismissedPlayerId) appear(event.dismissedPlayerId, match.id)
+      if (event.runsOffBat > 0) {
+        runsMap.set(
+          event.strikerId,
+          (runsMap.get(event.strikerId) ?? 0) + event.runsOffBat,
+        )
+      }
+      if (event.isWicket && event.wicketKind !== 'run-out') {
+        wicketMap.set(event.bowlerId, (wicketMap.get(event.bowlerId) ?? 0) + 1)
+      }
+    }
+  }
+
+  const toLeaders = (map: Map<string, number>): PerformerLeader[] =>
+    [...map.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([playerId, value], index) => ({
+        rank: index + 1,
+        playerId,
+        playerName: playerNameFor(data, playerId),
+        teamName: primaryTeamName(data, playerId),
+        value,
+        matches: appeared.get(playerId)?.size ?? 0,
+      }))
+
+  return { runs: toLeaders(runsMap), wickets: toLeaders(wicketMap) }
+}
+
+function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? '' : 's'}`
+}
+
+function createDashboard(): DashboardApi {
+  return {
+    async getStats(range) {
+      return simulate(() => {
+        const data = store.get()
+        const now = Date.now()
+        const win = dashboardWindow(range, now)
+
+        const live = data.matches.filter(
+          (m) => m.status === 'live' && !m.isArchived,
+        )
+        const upcomingSoon = data.matches.filter(
+          (m) =>
+            m.status === 'upcoming' &&
+            !m.isArchived &&
+            Date.parse(m.startsAt) > now &&
+            Date.parse(m.startsAt) <= now + 7 * DAY_MS,
+        )
+        const inRange = data.matches.filter(
+          (m) => !m.isArchived && startsWithin(m, win.from, win.to),
+        )
+        const prevRange = win.hasDelta
+          ? data.matches.filter((m) =>
+              startsWithin(m, win.prevFrom, win.prevTo),
+            )
+          : []
+
+        const played = inRange.filter((m) => m.status === 'completed')
+        const prevPlayed = prevRange.filter((m) => m.status === 'completed')
+        const activeTeams = data.teams.filter((t) => !t.isArchived)
+        const activePlayers = data.players.filter((p) => !p.isArchived)
+
+        const cur = sumRunsWickets(data, inRange)
+        const prev = win.hasDelta
+          ? sumRunsWickets(data, prevRange)
+          : { runs: 0, wickets: 0 }
+        const curAvg = firstInningsAvg(data, played)
+        const prevAvg = win.hasDelta ? firstInningsAvg(data, prevPlayed) : null
+
+        const rangeDelta = (
+          current: number,
+          previous: number,
+        ): Pick<StatCard, 'delta' | 'deltaLabel'> =>
+          win.hasDelta
+            ? { delta: current - previous, deltaLabel: win.deltaLabel }
+            : {}
+
+        const avgDelta: Pick<StatCard, 'delta' | 'deltaLabel'> =
+          win.hasDelta && curAvg != null && prevAvg != null
+            ? {
+                delta: Math.round((curAvg - prevAvg) * 10) / 10,
+                deltaLabel: win.deltaLabel,
+              }
+            : {}
+
+        const cards: StatCard[] = [
+          {
+            key: 'live',
+            label: 'Live now',
+            value: String(live.length),
+            hint: 'In play now',
+            to: '/app/matches?status=live',
+          },
+          {
+            key: 'upcoming',
+            label: 'Upcoming',
+            value: String(upcomingSoon.length),
+            hint: 'Next 7 days',
+            to: '/app/matches?status=upcoming',
+          },
+          {
+            key: 'played',
+            label: 'Matches played',
+            value: String(played.length),
+            hint: 'Completed in range',
+            ...rangeDelta(played.length, prevPlayed.length),
+            to: '/app/matches?status=completed',
+          },
+          {
+            key: 'teams',
+            label: 'Active teams',
+            value: String(activeTeams.length),
+            hint: 'Registered squads',
+            to: '/app/teams',
+          },
+          {
+            key: 'players',
+            label: 'Active players',
+            value: String(activePlayers.length),
+            hint: 'Registered players',
+            to: '/app/players',
+          },
+          {
+            key: 'runs',
+            label: 'Total runs',
+            value: cur.runs.toLocaleString('en-US'),
+            hint: 'Scored in range',
+            ...rangeDelta(cur.runs, prev.runs),
+            to: '/app/matches?status=completed',
+          },
+          {
+            key: 'wickets',
+            label: 'Total wickets',
+            value: String(cur.wickets),
+            hint: 'Taken in range',
+            ...rangeDelta(cur.wickets, prev.wickets),
+            to: '/app/matches?status=completed',
+          },
+          {
+            key: 'avg',
+            label: '1st innings avg',
+            value: curAvg == null ? '—' : curAvg.toFixed(1),
+            hint: 'Completed matches',
+            ...avgDelta,
+            to: '/app/matches?status=completed',
+          },
+        ]
+        return cards
+      })
+    },
+
+    async getLiveMatches() {
+      return simulate(() => {
+        const data = store.get()
+        const live = data.matches.filter(
+          (m) => m.status === 'live' && !m.isArchived,
+        )
+        return live.map((match): LiveMatchRow => {
+          const summary = toSummary(match)
+          const innings = [...data.innings]
+            .filter((i) => i.matchId === match.id)
+            .sort((a, b) => a.battingOrder - b.battingOrder)
+          const second = innings[1]
+          let chase: LiveMatchRow['chase']
+          if (second) {
+            const state = reduceInnings(second.id)
+            if (
+              !state.isComplete &&
+              state.target != null &&
+              state.runsRequired != null &&
+              state.ballsRemaining != null
+            ) {
+              chase = {
+                teamId: second.teamId,
+                teamName: teamName(second.teamId),
+                target: state.target,
+                runsRequired: state.runsRequired,
+                ballsRemaining: state.ballsRemaining,
+              }
+            }
+          }
+          return {
+            match,
+            teamA: requireTeam(match.teamAId),
+            teamB: requireTeam(match.teamBId),
+            scores: summary.scores ?? [],
+            chase,
+            scorerName: match.scorerUserId
+              ? userNameFor(data, match.scorerUserId)
+              : undefined,
+            scoringState: scoringStateFor(data, match),
+            hasXI:
+              xiReady(data, match.id, match.teamAId) &&
+              xiReady(data, match.id, match.teamBId),
+          }
+        })
+      })
+    },
+
+    async getUpcomingMatches() {
+      return simulate(() => {
+        const data = store.get()
+        const upcoming = data.matches
+          .filter((m) => m.status === 'upcoming' && !m.isArchived)
+          .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
+        return upcoming.map((match): UpcomingMatchRow => ({
+          match,
+          teamA: requireTeam(match.teamAId),
+          teamB: requireTeam(match.teamBId),
+          tournamentName: match.tournamentId
+            ? data.tournaments.find((t) => t.id === match.tournamentId)?.name
+            : undefined,
+          stage: match.stage,
+          tossConducted: Boolean(match.tossWinnerTeamId),
+          tossWinnerName: match.tossWinnerTeamId
+            ? teamName(match.tossWinnerTeamId)
+            : undefined,
+          xiReadyA: xiReady(data, match.id, match.teamAId),
+          xiReadyB: xiReady(data, match.id, match.teamBId),
+          scorerName: match.scorerUserId
+            ? userNameFor(data, match.scorerUserId)
+            : undefined,
+        }))
+      })
+    },
+
+    async getAttention() {
+      return simulate(() => {
+        const data = store.get()
+        const now = Date.now()
+        const items: AttentionItem[] = []
+
+        const xiMissing = data.matches.filter((m) => {
+          if (m.status !== 'upcoming' || m.isArchived) return false
+          const t = Date.parse(m.startsAt)
+          if (t <= now || t > now + 48 * HOUR_MS) return false
+          return !(
+            xiReady(data, m.id, m.teamAId) && xiReady(data, m.id, m.teamBId)
+          )
+        })
+        if (xiMissing.length > 0) {
+          items.push({
+            id: 'xi-missing',
+            kind: 'xi-missing',
+            title: 'Playing XIs not set',
+            description: `${plural(xiMissing.length, 'match')} starting within 48 hours without a full XI.`,
+            count: xiMissing.length,
+            to: '/app/matches?status=upcoming',
+          })
+        }
+
+        const noScorer = data.matches.filter(
+          (m) =>
+            (m.status === 'upcoming' || m.status === 'live') &&
+            !m.isArchived &&
+            !m.scorerUserId,
+        )
+        if (noScorer.length > 0) {
+          items.push({
+            id: 'no-scorer',
+            kind: 'no-scorer',
+            title: 'No scorer assigned',
+            description: `${plural(noScorer.length, 'match')} awaiting a scorer.`,
+            count: noScorer.length,
+            to: '/app/matches',
+          })
+        }
+
+        const pendingClaims = data.squadClaims.filter(
+          (c) => c.status === 'pending',
+        )
+        if (pendingClaims.length > 0) {
+          items.push({
+            id: 'claim-pending',
+            kind: 'claim-pending',
+            title: 'Squad claims pending',
+            description: `${plural(pendingClaims.length, 'player request')} awaiting review.`,
+            count: pendingClaims.length,
+            to: '/app/activity',
+          })
+        }
+
+        const unsynced = data.matches.filter(
+          (m) => !m.isArchived && hasUnsyncedBalls(data, m.id),
+        )
+        if (unsynced.length > 0) {
+          items.push({
+            id: 'unsynced-balls',
+            kind: 'unsynced-balls',
+            title: 'Unsynced balls',
+            description: `${plural(unsynced.length, 'match')} with deliveries not yet synced.`,
+            count: unsynced.length,
+            to: '/app/matches?status=live',
+          })
+        }
+
+        const injuryDue = data.players.filter(
+          (p) =>
+            !p.isArchived &&
+            p.injuryReturnDate != null &&
+            Date.parse(p.injuryReturnDate) <= now,
+        )
+        if (injuryDue.length > 0) {
+          items.push({
+            id: 'injury-due',
+            kind: 'injury-due',
+            title: 'Injury return dates passed',
+            description: `${plural(injuryDue.length, 'player')} due back from injury.`,
+            count: injuryDue.length,
+            to: '/app/players',
+          })
+        }
+
+        const tournamentsWithMatches = new Set<Id>()
+        for (const m of data.matches) {
+          if (m.tournamentId) tournamentsWithMatches.add(m.tournamentId)
+        }
+        const fixtureless = data.tournaments.filter(
+          (t) => !t.isArchived && !tournamentsWithMatches.has(t.id),
+        )
+        if (fixtureless.length > 0) {
+          items.push({
+            id: 'tournament-no-fixtures',
+            kind: 'tournament-no-fixtures',
+            title: 'Tournaments without fixtures',
+            description: `${plural(fixtureless.length, 'tournament')} has no matches scheduled.`,
+            count: fixtureless.length,
+            to: '/app/tournaments',
+          })
+        }
+
+        const guests = data.teamPlayers.filter((tp) => tp.isGuest)
+        if (guests.length > 0) {
+          items.push({
+            id: 'guest-players',
+            kind: 'guest-players',
+            title: 'Guest players to convert',
+            description: `${plural(guests.length, 'guest registration')} are not full squad members yet.`,
+            count: guests.length,
+            to: '/app/players',
+          })
+        }
+
+        return items
+      })
+    },
+
+    async getRecentResults(limit = 5) {
+      return simulate(() => {
+        const data = store.get()
+        const completed = data.matches
+          .filter((m) => m.status === 'completed' && !m.isArchived)
+          .sort((a, b) => b.startsAt.localeCompare(a.startsAt))
+          .slice(0, limit)
+        return completed.map((match): RecentResultRow => {
+          const summary = toSummary(match)
+          return {
+            match,
+            teamA: requireTeam(match.teamAId),
+            teamB: requireTeam(match.teamBId),
+            resultDescription: summary.result?.description ?? 'Match completed',
+            winnerTeamId: summary.result?.winnerTeamId ?? null,
+            potmName: match.playerOfMatchId
+              ? playerNameFor(data, match.playerOfMatchId)
+              : undefined,
+          }
+        })
+      })
+    },
+
+    async getTopPerformers(range) {
+      return simulate(() => {
+        const data = store.get()
+        const win = dashboardWindow(range, Date.now())
+        const inRange = data.matches.filter(
+          (m) => !m.isArchived && startsWithin(m, win.from, win.to),
+        )
+        return topPerformers(data, inRange)
+      })
+    },
+
+    async getRunsPerMatch(limit = 10) {
+      return simulate(() => {
+        const data = store.get()
+        const completed = data.matches
+          .filter((m) => m.status === 'completed' && !m.isArchived)
+          .sort((a, b) => b.startsAt.localeCompare(a.startsAt))
+          .slice(0, limit)
+          .reverse()
+        return completed.map((match): RunsPerMatchPoint => {
+          const { runs } = sumRunsWickets(data, [match])
+          return {
+            matchId: match.id,
+            label: `${requireTeam(match.teamAId).shortName} v ${requireTeam(match.teamBId).shortName}`,
+            runs,
+          }
+        })
+      })
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Bundle
 // ---------------------------------------------------------------------------
 
@@ -1741,5 +2314,6 @@ export function createDemoServices(): ServiceBundle {
     claims: createClaims(),
     activity: createActivity(),
     users: createUsers(),
+    dashboard: createDashboard(),
   }
 }
