@@ -777,10 +777,7 @@ function WizardFlow({
               <button
                 type="button"
                 disabled={index > step || busy}
-                onClick={() => {
-                  setErrors({})
-                  setStep(index)
-                }}
+                onClick={() => goToStep(index)}
                 aria-current={isCurrent ? 'step' : undefined}
                 className={cn(
                   'flex items-center gap-2 rounded-control px-3 py-2 text-caption font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
