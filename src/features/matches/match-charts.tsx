@@ -63,7 +63,7 @@ function buildRows(
   })
 }
 
-export interface MatchChartsProps {
+interface MatchChartsProps {
   innings: InningsWithState[]
 }
 

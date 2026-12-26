@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
@@ -12,7 +12,7 @@ import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { useTimeZone } from '@/features/settings/settings-context'
-import { formatMatchStart } from '@/lib/date'
+import { formatMatchStart, formatRelativeTime } from '@/lib/date'
 import { cn } from '@/lib/utils'
 import {
   getServices,
@@ -209,6 +209,14 @@ export function MatchResultPage() {
   const { matchId } = useParams<{ matchId: string }>()
   const timeZone = useTimeZone()
   const [amending, setAmending] = useState(false)
+  const [publishCount, setPublishCount] = useState(0)
+  const summaryHeadingRef = useRef<HTMLHeadingElement>(null)
+
+  // After publishing, the focused "Republish" button unmounts; move focus to
+  // the summary heading so keyboard and screen-reader users keep their place.
+  useEffect(() => {
+    if (publishCount > 0) summaryHeadingRef.current?.focus()
+  }, [publishCount])
 
   const {
     data: detail,
@@ -255,7 +263,11 @@ export function MatchResultPage() {
           <Card>
             <CardContent className="flex flex-col gap-3 p-5">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-title font-semibold text-foreground">
+                <h1
+                  ref={summaryHeadingRef}
+                  tabIndex={-1}
+                  className="text-title font-semibold text-foreground"
+                >
                   Match result
                 </h1>
                 <Badge variant="success">Published</Badge>
@@ -301,6 +313,8 @@ export function MatchResultPage() {
                 <div className="flex flex-col">
                   <dt className="text-caption text-muted">Published</dt>
                   <dd className="text-foreground">
+                    {formatRelativeTime(detail.match.resultPublishedAt)}
+                    {' · '}
                     {formatMatchStart(detail.match.resultPublishedAt, timeZone)}
                   </dd>
                 </div>
@@ -331,7 +345,10 @@ export function MatchResultPage() {
             </header>
             <ResultEditor
               detail={detail}
-              onPublished={() => setAmending(false)}
+              onPublished={() => {
+                setAmending(false)
+                setPublishCount((count) => count + 1)
+              }}
               onCancel={() => setAmending(false)}
             />
           </div>

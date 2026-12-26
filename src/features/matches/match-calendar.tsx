@@ -33,7 +33,7 @@ function shiftMonth(month: string, delta: number): string {
   ).padStart(2, '0')}`
 }
 
-export interface MatchCalendarProps {
+interface MatchCalendarProps {
   rows: MatchListItem[]
   /** Month key "YYYY-MM" currently displayed. */
   month: string

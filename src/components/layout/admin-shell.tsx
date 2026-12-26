@@ -9,13 +9,14 @@ import {
   UserRound,
   Users,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router'
 
 import { RouteBoundary } from '@/app/route-error-boundary'
 import { Button } from '@/components/ui/button'
 import { CommandPalette } from '@/components/layout/command-palette'
 import { NotificationBell } from '@/components/layout/notification-bell'
+import { RouteFallback } from '@/components/layout/route-fallback'
 import { ThemeToggle } from '@/components/layout/theme-toggle'
 import { useAuth } from '@/features/auth/auth-context'
 import { cn } from '@/lib/utils'
@@ -170,9 +171,11 @@ export function AdminShell() {
         </nav>
 
         <main id="main-content" className="flex-1 p-5 md:p-7 xl:p-9">
-          <RouteBoundary>
-            <Outlet />
-          </RouteBoundary>
+          <Suspense fallback={<RouteFallback />}>
+            <RouteBoundary>
+              <Outlet />
+            </RouteBoundary>
+          </Suspense>
         </main>
       </div>
 

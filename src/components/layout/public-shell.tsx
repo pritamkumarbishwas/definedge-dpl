@@ -1,7 +1,9 @@
 import { Swords } from 'lucide-react'
+import { Suspense } from 'react'
 import { Link, NavLink, Outlet } from 'react-router'
 
 import { RouteBoundary } from '@/app/route-error-boundary'
+import { RouteFallback } from '@/components/layout/route-fallback'
 import { ThemeToggle } from '@/components/layout/theme-toggle'
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -105,9 +107,11 @@ export function PublicShell() {
         id="main-content"
         className="mx-auto w-full max-w-[1100px] flex-1 px-4 py-8 sm:px-6"
       >
-        <RouteBoundary>
-          <Outlet />
-        </RouteBoundary>
+        <Suspense fallback={<RouteFallback />}>
+          <RouteBoundary>
+            <Outlet />
+          </RouteBoundary>
+        </Suspense>
       </main>
 
       <footer className="border-t border-border bg-surface">

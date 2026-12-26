@@ -15,5 +15,28 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
     css: true,
+    // The demo services simulate 300-600ms latency and seed a large store;
+    // the default 5s is too tight for the heaviest tests under parallel
+    // coverage instrumentation.
+    testTimeout: 15_000,
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'html', 'lcov'],
+      include: ['src/**'],
+      exclude: [
+        'src/**/*.test.*',
+        'src/main.tsx',
+        'src/test/**',
+        'src/**/*.d.ts',
+      ],
+      thresholds: {
+        // Ratchet just below the current baseline (67.6 / 56.4 / 54.4 / 68.3)
+        // so coverage regressions fail CI; raise alongside coverage pushes.
+        statements: 66,
+        branches: 55,
+        functions: 53,
+        lines: 67,
+      },
+    },
   },
 })

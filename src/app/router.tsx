@@ -1,28 +1,95 @@
+import { lazy } from 'react'
+
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 
 import { AdminShell } from '@/components/layout/admin-shell'
 import { AuthShell } from '@/components/layout/auth-shell'
 import { PublicShell } from '@/components/layout/public-shell'
-import { ActivityPage } from '@/features/activity/activity-page'
-import { ForgotPasswordPage } from '@/features/auth/forgot-password-page'
 import { LoginPage } from '@/features/auth/login-page'
 import { NoAccessPage } from '@/features/auth/no-access-page'
-import { DashboardPage } from '@/features/dashboard/dashboard-page'
-import { MatchDetailPage } from '@/features/matches/match-detail-page'
-import { MatchesPage } from '@/features/matches/matches-page'
-import { MatchResultPage } from '@/features/matches/match-result-page'
-import { MatchWizardPage } from '@/features/matches/match-wizard-page'
-import { ScoringConsolePage } from '@/features/matches/scoring-console-page'
-import { PlayerDetailPage } from '@/features/players/player-detail-page'
-import { PlayersPage } from '@/features/players/players-page'
 import { HomePage } from '@/features/public/home-page'
-import { SettingsPage } from '@/features/settings/settings-page'
-import { TournamentDetailPage } from '@/features/tournaments/tournament-detail-page'
-import { TournamentsPage } from '@/features/tournaments/tournaments-page'
-import { TeamDetailPage } from '@/features/teams/team-detail-page'
-import { TeamsPage } from '@/features/teams/teams-page'
 
 import { RedirectIfAuthed, RequireAuth } from './guards'
+
+// Route-level code splitting: each page becomes its own chunk so the initial
+// bundle stays lean. Shells, guards and the landing pages stay eager; everything
+// behind the shell chrome is lazy-loaded and rendered under the shells'
+// <Suspense> boundary.
+const DashboardPage = lazy(() =>
+  import('@/features/dashboard/dashboard-page').then((m) => ({
+    default: m.DashboardPage,
+  })),
+)
+const MatchesPage = lazy(() =>
+  import('@/features/matches/matches-page').then((m) => ({
+    default: m.MatchesPage,
+  })),
+)
+const MatchWizardPage = lazy(() =>
+  import('@/features/matches/match-wizard-page').then((m) => ({
+    default: m.MatchWizardPage,
+  })),
+)
+const MatchDetailPage = lazy(() =>
+  import('@/features/matches/match-detail-page').then((m) => ({
+    default: m.MatchDetailPage,
+  })),
+)
+const MatchResultPage = lazy(() =>
+  import('@/features/matches/match-result-page').then((m) => ({
+    default: m.MatchResultPage,
+  })),
+)
+const ScoringConsolePage = lazy(() =>
+  import('@/features/matches/scoring-console-page').then((m) => ({
+    default: m.ScoringConsolePage,
+  })),
+)
+const ForgotPasswordPage = lazy(() =>
+  import('@/features/auth/forgot-password-page').then((m) => ({
+    default: m.ForgotPasswordPage,
+  })),
+)
+const TeamsPage = lazy(() =>
+  import('@/features/teams/teams-page').then((m) => ({
+    default: m.TeamsPage,
+  })),
+)
+const TeamDetailPage = lazy(() =>
+  import('@/features/teams/team-detail-page').then((m) => ({
+    default: m.TeamDetailPage,
+  })),
+)
+const PlayersPage = lazy(() =>
+  import('@/features/players/players-page').then((m) => ({
+    default: m.PlayersPage,
+  })),
+)
+const PlayerDetailPage = lazy(() =>
+  import('@/features/players/player-detail-page').then((m) => ({
+    default: m.PlayerDetailPage,
+  })),
+)
+const SettingsPage = lazy(() =>
+  import('@/features/settings/settings-page').then((m) => ({
+    default: m.SettingsPage,
+  })),
+)
+const TournamentsPage = lazy(() =>
+  import('@/features/tournaments/tournaments-page').then((m) => ({
+    default: m.TournamentsPage,
+  })),
+)
+const TournamentDetailPage = lazy(() =>
+  import('@/features/tournaments/tournament-detail-page').then((m) => ({
+    default: m.TournamentDetailPage,
+  })),
+)
+const ActivityPage = lazy(() =>
+  import('@/features/activity/activity-page').then((m) => ({
+    default: m.ActivityPage,
+  })),
+)
 
 export function AppRouter() {
   return (
