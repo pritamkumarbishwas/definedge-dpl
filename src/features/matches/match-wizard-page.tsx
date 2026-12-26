@@ -1,7 +1,10 @@
+import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
+import { useForm, type FieldErrors } from 'react-hook-form'
 import { useNavigate, useParams } from 'react-router'
+import { z } from 'zod'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -148,62 +151,98 @@ function initialState(timeZone: string): WizardState {
   }
 }
 
-function validateFixture(state: WizardState): Errors {
-  const errors: Errors = {}
-  if (!state.teamAId) errors.teamAId = 'Select the first team.'
-  if (!state.teamBId) errors.teamBId = 'Select the opposing team.'
-  if (state.teamAId && state.teamAId === state.teamBId) {
-    errors.teamBId = 'A match needs two different teams.'
-  }
-  if (!DATE_PATTERN.test(state.date)) {
-    errors.date = 'Match date must be YYYY-MM-DD.'
-  }
-  if (!TIME_PATTERN.test(state.startTime)) {
-    errors.startTime = 'Start time must be HH:MM.'
-  }
-  if (!isValidTimeZone(state.timezone)) {
-    errors.timezone = 'Unknown timezone.'
-  }
-  return errors
-}
+const positiveWholeNumber = (message: string) =>
+  z.string().refine((value) => {
+    if (value === '') return true
+    const parsed = Number(value)
+    return Number.isInteger(parsed) && parsed > 0
+  }, message)
 
-function validateVenueFormat(state: WizardState): Errors {
-  const errors: Errors = {}
-  if (!state.venueId) errors.venueId = 'Select a venue.'
-  if (state.oversPerInnings !== '') {
-    const overs = Number(state.oversPerInnings)
-    if (!Number.isInteger(overs) || overs <= 0) {
-      errors.oversPerInnings = 'Overs must be a positive whole number.'
+const wizardSchema = z
+  .object({
+    tournamentId: z.string(),
+    stage: z.string(),
+    round: z.string(),
+    teamAId: z.string().min(1, 'Select the first team.'),
+    teamBId: z.string().min(1, 'Select the opposing team.'),
+    date: z.string().regex(DATE_PATTERN, 'Match date must be YYYY-MM-DD.'),
+    startTime: z.string().regex(TIME_PATTERN, 'Start time must be HH:MM.'),
+    timezone: z
+      .string()
+      .refine((value) => isValidTimeZone(value), 'Unknown timezone.'),
+    venueId: z.string().min(1, 'Select a venue.'),
+    pitchNotes: z.string().max(200, 'Keep pitch notes under 200 characters.'),
+    format: z.string(),
+    oversPerInnings: positiveWholeNumber(
+      'Overs must be a positive whole number.',
+    ),
+    ballsPerOver: z.string().refine((value) => {
+      const parsed = Number(value)
+      return Number.isInteger(parsed) && parsed >= 4 && parsed <= 10
+    }, 'Balls per over must be between 4 and 10.'),
+    maxOversPerBowler: positiveWholeNumber('Must be a positive whole number.'),
+    powerplayOvers: positiveWholeNumber('Must be a positive whole number.'),
+    inningsPerSide: z.string(),
+    dlsEnabled: z.boolean(),
+    superOverEnabled: z.boolean(),
+    freeHitOnNoBall: z.boolean(),
+    wideBallReBowl: z.boolean(),
+    notifyFollowers: z.boolean(),
+    visibility: z.string(),
+    tossWinnerTeamId: z.string(),
+    tossDecision: z.string(),
+    umpire1Id: z.string(),
+    umpire2Id: z.string(),
+    thirdUmpireId: z.string(),
+    matchRefereeId: z.string(),
+    scorerUserIds: z
+      .array(z.string())
+      .max(3, 'A match can have at most three scorers.'),
+    notes: z.string(),
+  })
+  .superRefine((values, ctx) => {
+    if (values.teamAId && values.teamAId === values.teamBId) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['teamBId'],
+        message: 'A match needs two different teams.',
+      })
     }
-  }
-  const balls = Number(state.ballsPerOver)
-  if (!Number.isInteger(balls) || balls < 4 || balls > 10) {
-    errors.ballsPerOver = 'Balls per over must be between 4 and 10.'
-  }
-  if (state.maxOversPerBowler !== '') {
-    const max = Number(state.maxOversPerBowler)
-    if (!Number.isInteger(max) || max <= 0) {
-      errors.maxOversPerBowler = 'Must be a positive whole number.'
-    }
-  }
-  if (state.powerplayOvers !== '') {
-    const powerplay = Number(state.powerplayOvers)
-    if (!Number.isInteger(powerplay) || powerplay <= 0) {
-      errors.powerplayOvers = 'Must be a positive whole number.'
-    }
-  }
-  if (state.pitchNotes.length > 200) {
-    errors.pitchNotes = 'Keep pitch notes under 200 characters.'
-  }
-  return errors
-}
+  })
 
-function validateRules(state: WizardState): Errors {
-  const errors: Errors = {}
-  if (state.scorerUserIds.length > 3) {
-    errors.scorerUserIds = 'A match can have at most three scorers.'
+const FIXTURE_FIELDS: Array<keyof WizardState> = [
+  'teamAId',
+  'teamBId',
+  'date',
+  'startTime',
+  'timezone',
+]
+const VENUE_FIELDS: Array<keyof WizardState> = [
+  'venueId',
+  'oversPerInnings',
+  'ballsPerOver',
+  'maxOversPerBowler',
+  'powerplayOvers',
+  'pitchNotes',
+]
+const RULES_FIELDS: Array<keyof WizardState> = ['scorerUserIds']
+
+function flattenFieldErrors(fieldErrors: FieldErrors<WizardState>): Errors {
+  const flat: Errors = {}
+  const visit = (node: unknown, path: string): void => {
+    if (!node || typeof node !== 'object') return
+    for (const [key, value] of Object.entries(node)) {
+      if (!value || typeof value !== 'object') continue
+      const entry = value as { message?: unknown }
+      if (typeof entry.message === 'string') {
+        flat[path ? `${path}.${key}` : key] = entry.message
+        continue
+      }
+      visit(value, path ? `${path}.${key}` : key)
+    }
   }
-  return errors
+  visit(fieldErrors, '')
+  return flat
 }
 
 function validateSquads(
@@ -369,22 +408,47 @@ function WizardFlow({
   const orgTimeZone = useTimeZone()
 
   const [step, setStep] = useState(0)
-  const [state, setState] = useState<WizardState>(() =>
-    editing
+  const [submitErrors, setSubmitErrors] = useState<Errors>({})
+  const {
+    trigger,
+    setValue,
+    getValues,
+    watch,
+    clearErrors,
+    formState: { errors: formErrors },
+  } = useForm<WizardState>({
+    resolver: zodResolver(wizardSchema),
+    mode: 'onTouched',
+    defaultValues: editing
       ? stateFromMatch(editing.match, orgTimeZone)
       : initialState(orgTimeZone),
+  })
+  const state = watch()
+  const errors = useMemo(
+    () => ({ ...flattenFieldErrors(formErrors), ...submitErrors }),
+    [formErrors, submitErrors],
   )
   const [squads, setSquads] = useState<SquadMap>(() =>
     editing ? squadsFromDetail(editing) : {},
   )
-  const [errors, setErrors] = useState<Errors>({})
   const [venueDialogOpen, setVenueDialogOpen] = useState(false)
   const [venueName, setVenueName] = useState('')
   const [venueCity, setVenueCity] = useState('')
   const [venueError, setVenueError] = useState<string>()
 
-  const patch = (partial: Partial<WizardState>) =>
-    setState((prev) => ({ ...prev, ...partial }))
+  const patch = (partial: Partial<WizardState>) => {
+    for (const [key, value] of Object.entries(partial) as Array<
+      [keyof WizardState, WizardState[keyof WizardState]]
+    >) {
+      setValue(key, value, { shouldDirty: true })
+    }
+  }
+
+  const goToStep = (index: number) => {
+    clearErrors()
+    setSubmitErrors({})
+    setStep(index)
+  }
 
   const { data: teams } = useQuery({
     queryKey: ['teams'],
@@ -534,47 +598,55 @@ function WizardFlow({
     createFinalMutation.isPending ||
     createVenueMutation.isPending
 
-  const handleNext = () => {
-    const validators: Array<(wizardState: WizardState) => Errors> = [
-      validateFixture,
-      validateVenueFormat,
-      validateRules,
-      () => validateSquads(squads, state.teamAId, state.teamBId),
-    ]
-    const validate = validators[step]
-    if (!validate) return
-    const nextErrors = validate(state)
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors)
-      return
+  const handleNext = async () => {
+    setSubmitErrors({})
+    if (step === 3) {
+      const values = getValues()
+      const squadErrors = validateSquads(squads, values.teamAId, values.teamBId)
+      if (Object.keys(squadErrors).length > 0) {
+        setSubmitErrors(squadErrors)
+        return
+      }
+    } else if (step < 3) {
+      const fields = [FIXTURE_FIELDS, VENUE_FIELDS, RULES_FIELDS][step]
+      const valid = await trigger(fields)
+      if (!valid) return
     }
-    setErrors({})
     setStep((prev) => Math.min(prev + 1, STEPS.length - 1))
   }
 
-  const handleSubmit = (mode: 'draft' | 'finalize') => {
-    const rulesErrors = validateRules(state)
-    if (mode === 'finalize' && state.scorerUserIds.length === 0) {
-      rulesErrors.scorerUserIds =
-        'Assign at least one scorer before creating the match.'
-    }
-    const gates: Array<[number, Errors]> = [
-      [0, validateFixture(state)],
-      [1, validateVenueFormat(state)],
-      [2, rulesErrors],
+  const submitWizard = async (mode: 'draft' | 'finalize') => {
+    setSubmitErrors({})
+    const gates: Array<[number, Array<keyof WizardState>]> = [
+      [0, FIXTURE_FIELDS],
+      [1, VENUE_FIELDS],
+      [2, RULES_FIELDS],
     ]
-    if (mode === 'finalize') {
-      gates.push([3, validateSquads(squads, state.teamAId, state.teamBId)])
-    }
-    for (const [gateStep, gateErrors] of gates) {
-      if (Object.keys(gateErrors).length > 0) {
+    for (const [gateStep, fields] of gates) {
+      const valid = await trigger(fields)
+      if (!valid) {
         setStep(gateStep)
-        setErrors(gateErrors)
         return
       }
     }
-    setErrors({})
-    const input = buildInput(state, squads)
+    const values = getValues()
+    if (mode === 'finalize') {
+      if (values.scorerUserIds.length === 0) {
+        setSubmitErrors({
+          scorerUserIds:
+            'Assign at least one scorer before creating the match.',
+        })
+        setStep(2)
+        return
+      }
+      const squadErrors = validateSquads(squads, values.teamAId, values.teamBId)
+      if (Object.keys(squadErrors).length > 0) {
+        setSubmitErrors(squadErrors)
+        setStep(3)
+        return
+      }
+    }
+    const input = buildInput(values, squads)
     if (mode === 'finalize') createFinalMutation.mutate(input)
     else saveDraftMutation.mutate(input)
   }

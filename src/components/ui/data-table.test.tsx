@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
+import { MemoryRouter, useLocation } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 
 import { DataTable, type DataTableColumn } from './data-table'
@@ -48,6 +49,7 @@ function renderTable() {
       pageSizeOptions={[2, 10]}
       defaultPageSize={2}
       noMatchesState={<p>No matching people</p>}
+      urlState
     />,
   )
 }
@@ -159,6 +161,79 @@ describe('DataTable', () => {
     await user.click(next)
     expect(bodyRows(getTable())).toEqual([['Eshan', '20']])
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  })
+})
+
+function LocationProbe() {
+  const location = useLocation()
+  return <p data-testid="location">{location.search}</p>
+}
+
+function renderUrlTable(initialEntries: string[]) {
+  return render(
+    <MemoryRouter initialEntries={initialEntries}>
+      <DataTable
+        label="People"
+        rows={people}
+        columns={columns}
+        getRowId={(row) => row.id}
+        searchAccessors={[(row) => row.name]}
+        searchPlaceholder="Search people"
+        urlState
+      />
+      <LocationProbe />
+    </MemoryRouter>,
+  )
+}
+
+describe('DataTable urlState', () => {
+  it('reads the search query from the URL', () => {
+    renderUrlTable(['/?q=chloe&sort=name&dir=asc'])
+    expect(bodyRows(getTable())).toEqual([['Chloe', '10']])
+  })
+
+  it('writes the search query to the URL and resets the page', async () => {
+    const user = userEvent.setup()
+    renderUrlTable(['/?page=3'])
+
+    await user.type(
+      screen.getByRole('searchbox', { name: 'Search people' }),
+      'div',
+    )
+    expect(screen.getByTestId('location').textContent).toBe('?q=div')
+    expect(bodyRows(getTable())).toEqual([['Divya', '40']])
+  })
+
+  it('cycles sort direction through the URL', async () => {
+    const user = userEvent.setup()
+    renderUrlTable(['/'])
+
+    await user.click(within(getTable()).getByRole('button', { name: 'Name' }))
+    expect(screen.getByTestId('location').textContent).toContain('sort=name')
+    expect(screen.getByTestId('location').textContent).toContain('dir=asc')
+    expect(bodyRows(getTable())[0][0]).toBe('Aarav')
+
+    await user.click(within(getTable()).getByRole('button', { name: 'Name' }))
+    expect(screen.getByTestId('location').textContent).toContain('dir=desc')
+    expect(bodyRows(getTable())[0][0]).toBe('Eshan')
+
+    await user.click(within(getTable()).getByRole('button', { name: 'Name' }))
+    expect(screen.getByTestId('location').textContent).not.toContain('sort=')
+  })
+
+  it('toggles column visibility through the hide param', async () => {
+    const user = userEvent.setup()
+    renderUrlTable(['/'])
+
+    await user.click(screen.getByRole('button', { name: /Columns/ }))
+    await user.click(screen.getByRole('checkbox', { name: 'Score' }))
+
+    expect(screen.getByTestId('location').textContent).toContain('hide=score')
+    expect(
+      within(getTable())
+        .getAllByRole('columnheader')
+        .map((el) => el.textContent),
+    ).toEqual(['Name'])
   })
 })
 

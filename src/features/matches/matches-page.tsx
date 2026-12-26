@@ -124,15 +124,16 @@ export function MatchesPage() {
   const timeZone = useTimeZone()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const [teamId, setTeamId] = useState('all')
-  const [tournamentId, setTournamentId] = useState('all')
-  const [venueId, setVenueId] = useState('all')
-  const [statusFilter, setStatusFilter] = useState<'all' | MatchStatus>('all')
-  const [scorerUserId, setScorerUserId] = useState('all')
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
-  const [format, setFormat] = useState<'all' | MatchFormat>('all')
-  const [includeArchived, setIncludeArchived] = useState(false)
+  const teamId = searchParams.get('team') ?? 'all'
+  const tournamentId = searchParams.get('tournament') ?? 'all'
+  const venueId = searchParams.get('venue') ?? 'all'
+  const statusFilter = (searchParams.get('status') ?? 'all') as
+    'all' | MatchStatus
+  const scorerUserId = searchParams.get('scorer') ?? 'all'
+  const dateFrom = searchParams.get('from') ?? ''
+  const dateTo = searchParams.get('to') ?? ''
+  const format = (searchParams.get('format') ?? 'all') as 'all' | MatchFormat
+  const includeArchived = searchParams.get('archived') === '1'
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [scorerDialogOpen, setScorerDialogOpen] = useState(false)
   const [scorerIds, setScorerIds] = useState<string[]>([])
@@ -185,6 +186,45 @@ export function MatchesPage() {
   )
   const setMonth = useCallback(
     (value: string) => patchParams({ month: value }),
+    [patchParams],
+  )
+  const setTeamId = useCallback(
+    (value: string) => patchParams({ team: value === 'all' ? null : value }),
+    [patchParams],
+  )
+  const setTournamentId = useCallback(
+    (value: string) =>
+      patchParams({ tournament: value === 'all' ? null : value }),
+    [patchParams],
+  )
+  const setVenueId = useCallback(
+    (value: string) => patchParams({ venue: value === 'all' ? null : value }),
+    [patchParams],
+  )
+  const setStatusFilter = useCallback(
+    (value: 'all' | MatchStatus) =>
+      patchParams({ status: value === 'all' ? null : value }),
+    [patchParams],
+  )
+  const setScorerUserId = useCallback(
+    (value: string) => patchParams({ scorer: value === 'all' ? null : value }),
+    [patchParams],
+  )
+  const setDateFrom = useCallback(
+    (value: string) => patchParams({ from: value === '' ? null : value }),
+    [patchParams],
+  )
+  const setDateTo = useCallback(
+    (value: string) => patchParams({ to: value === '' ? null : value }),
+    [patchParams],
+  )
+  const setFormat = useCallback(
+    (value: 'all' | MatchFormat) =>
+      patchParams({ format: value === 'all' ? null : value }),
+    [patchParams],
+  )
+  const setIncludeArchived = useCallback(
+    (checked: boolean) => patchParams({ archived: checked ? '1' : null }),
     [patchParams],
   )
 
@@ -469,16 +509,27 @@ export function MatchesPage() {
     tab !== 'all'
 
   const clearFilters = useCallback(() => {
-    setTeamId('all')
-    setTournamentId('all')
-    setVenueId('all')
-    setStatusFilter('all')
-    setScorerUserId('all')
-    setDateFrom('')
-    setDateTo('')
-    setFormat('all')
-    setIncludeArchived(false)
-  }, [])
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        for (const key of [
+          'team',
+          'tournament',
+          'venue',
+          'status',
+          'scorer',
+          'from',
+          'to',
+          'format',
+          'archived',
+        ]) {
+          next.delete(key)
+        }
+        return next
+      },
+      { replace: true },
+    )
+  }, [setSearchParams])
 
   const columns = useMemo<Array<DataTableColumn<MatchListItem>>>(
     () => [
@@ -825,6 +876,7 @@ export function MatchesPage() {
           rows={list}
           columns={columns}
           getRowId={(entry) => entry.match.id}
+          urlState
           selection={{
             selectedIds,
             onChange: setSelectedIds,

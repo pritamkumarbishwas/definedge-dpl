@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Plus } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -23,7 +23,22 @@ export function TournamentsPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { toast } = useToast()
-  const [includeArchived, setIncludeArchived] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const includeArchived = searchParams.get('archived') === '1'
+  const setIncludeArchived = useCallback(
+    (checked: boolean) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (checked) next.set('archived', '1')
+          else next.delete('archived')
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
   const [formOpen, setFormOpen] = useState(false)
   const [editingTournament, setEditingTournament] = useState<
     Tournament | undefined
@@ -255,6 +270,7 @@ export function TournamentsPage() {
           rows={tournaments ?? []}
           columns={columns}
           getRowId={(tournament) => tournament.id}
+          urlState
           searchAccessors={[
             (tournament) => tournament.name,
             (tournament) => tournament.venue ?? '',

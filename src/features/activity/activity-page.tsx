@@ -1,6 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   Search,
   Settings,
   Swords,
@@ -11,18 +14,23 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo } from 'react'
+import { useSearchParams } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { ErrorState } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useTimeZone } from '@/features/settings/settings-context'
+import { downloadCsv, toCsv, type CsvColumn } from '@/lib/csv'
 import { formatDate, formatRelativeTime } from '@/lib/date'
 import { cn } from '@/lib/utils'
 import { getServices } from '@/services'
-import type { ActivityEntityType } from '@/types/domain'
+import type { ActivityEntityType, ActivityLogEntry } from '@/types/domain'
+
+const PAGE_SIZE = 25
 
 const ENTITY_META: Record<
   ActivityEntityType,
@@ -59,8 +67,47 @@ function splitAction(action: string): { entity: string; verb: string } {
 
 export function ActivityPage() {
   const timeZone = useTimeZone()
-  const [filter, setFilter] = useState<ActivityEntityType | 'all'>('all')
-  const [query, setQuery] = useState('')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const filterParam = searchParams.get('filter')
+  const filter = FILTERS.some((item) => item.value === filterParam)
+    ? (filterParam as ActivityEntityType | 'all')
+    : 'all'
+  const query = searchParams.get('q') ?? ''
+  const page = Math.max(1, Number(searchParams.get('page')) || 1)
+
+  const patchParams = useCallback(
+    (patch: Record<string, string | null>) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          for (const [key, value] of Object.entries(patch)) {
+            if (value == null || value === '') next.delete(key)
+            else next.set(key, value)
+          }
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+  const setFilter = useCallback(
+    (value: ActivityEntityType | 'all') =>
+      patchParams({
+        filter: value === 'all' ? null : value,
+        page: null,
+      }),
+    [patchParams],
+  )
+  const setQuery = useCallback(
+    (value: string) =>
+      patchParams({ q: value === '' ? null : value, page: null }),
+    [patchParams],
+  )
+  const setPage = useCallback(
+    (value: number) => patchParams({ page: value <= 1 ? null : String(value) }),
+    [patchParams],
+  )
 
   const {
     data: entries,
@@ -96,6 +143,38 @@ export function ActivityPage() {
     })
   }, [entries, filter, query, userNames])
 
+  const actorName = useCallback(
+    (entry: ActivityLogEntry) =>
+      entry.actorUserId
+        ? (userNames.get(entry.actorUserId) ?? 'Someone')
+        : 'System',
+    [userNames],
+  )
+
+  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const currentPage = Math.min(page, pageCount)
+  const pageEntries = filtered.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE,
+  )
+  const rangeStart =
+    filtered.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1
+  const rangeEnd = Math.min(currentPage * PAGE_SIZE, filtered.length)
+
+  const exportCsv = useCallback(() => {
+    const columns: Array<CsvColumn<ActivityLogEntry>> = [
+      { header: 'Timestamp', value: (entry) => entry.createdAt },
+      { header: 'Actor', value: (entry) => actorName(entry) },
+      {
+        header: 'Entity type',
+        value: (entry) => ENTITY_META[entry.entityType].label,
+      },
+      { header: 'Action', value: (entry) => entry.action },
+      { header: 'Entity', value: (entry) => entry.entityLabel ?? '' },
+    ]
+    downloadCsv('activity.csv', toCsv(columns, filtered))
+  }, [actorName, filtered])
+
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
       <header className="flex flex-col gap-1">
@@ -109,18 +188,29 @@ export function ActivityPage() {
       </header>
 
       <div className="flex flex-col gap-3">
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label="Search activity"
-            placeholder="Search by person, action or team"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className="pl-9"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted"
+              aria-hidden="true"
+            />
+            <Input
+              aria-label="Search activity"
+              placeholder="Search by person, action or team"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              className="pl-9"
+            />
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={exportCsv}
+            disabled={filtered.length === 0}
+          >
+            <Download className="size-4" aria-hidden="true" />
+            Export CSV
+          </Button>
         </div>
 
         <div
@@ -174,52 +264,85 @@ export function ActivityPage() {
           </CardContent>
         </Card>
       ) : (
-        <ol className="flex flex-col gap-2" aria-label="Activity entries">
-          {filtered.map((entry) => {
-            const meta = ENTITY_META[entry.entityType]
-            const actor = entry.actorUserId
-              ? (userNames.get(entry.actorUserId) ?? 'Someone')
-              : 'System'
-            const { verb } = splitAction(entry.action)
-            const Icon = meta.icon
-            return (
-              <li key={entry.id}>
-                <Card>
-                  <CardContent className="flex items-start gap-3 p-4">
-                    <span
-                      className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-control bg-divider text-muted"
-                      aria-hidden="true"
-                    >
-                      <Icon className="size-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-body text-foreground">
-                        <span className="font-semibold">{actor}</span>{' '}
-                        {verb.toLowerCase()}{' '}
-                        <span className="text-muted">
-                          a {meta.label.toLowerCase()}
-                        </span>
-                        {entry.entityLabel ? (
-                          <span className="font-medium">
-                            {' '}
-                            {entry.entityLabel}
+        <>
+          <ol className="flex flex-col gap-2" aria-label="Activity entries">
+            {pageEntries.map((entry) => {
+              const meta = ENTITY_META[entry.entityType]
+              const actor = entry.actorUserId
+                ? (userNames.get(entry.actorUserId) ?? 'Someone')
+                : 'System'
+              const { verb } = splitAction(entry.action)
+              const Icon = meta.icon
+              return (
+                <li key={entry.id}>
+                  <Card>
+                    <CardContent className="flex items-start gap-3 p-4">
+                      <span
+                        className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-control bg-divider text-muted"
+                        aria-hidden="true"
+                      >
+                        <Icon className="size-4" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-body text-foreground">
+                          <span className="font-semibold">{actor}</span>{' '}
+                          {verb.toLowerCase()}{' '}
+                          <span className="text-muted">
+                            a {meta.label.toLowerCase()}
                           </span>
-                        ) : null}
-                      </p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                        <Badge variant="neutral">{meta.label}</Badge>
-                        <span className="text-caption text-muted">
-                          {formatRelativeTime(entry.createdAt)} ·{' '}
-                          {formatDate(entry.createdAt, timeZone)}
-                        </span>
+                          {entry.entityLabel ? (
+                            <span className="font-medium">
+                              {' '}
+                              {entry.entityLabel}
+                            </span>
+                          ) : null}
+                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          <Badge variant="neutral">{meta.label}</Badge>
+                          <span className="text-caption text-muted">
+                            {formatRelativeTime(entry.createdAt)} ·{' '}
+                            {formatDate(entry.createdAt, timeZone)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              </li>
-            )
-          })}
-        </ol>
+                    </CardContent>
+                  </Card>
+                </li>
+              )
+            })}
+          </ol>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-caption text-muted" aria-live="polite">
+              Showing {rangeStart}–{rangeEnd} of {filtered.length}{' '}
+              {filtered.length === 1 ? 'entry' : 'entries'}
+            </p>
+            <div className="flex items-center gap-1">
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-9"
+                disabled={currentPage <= 1}
+                onClick={() => setPage(currentPage - 1)}
+                aria-label="Previous page"
+              >
+                <ChevronLeft className="size-4" aria-hidden="true" />
+              </Button>
+              <span className="px-2 text-caption text-muted">
+                Page {currentPage} of {pageCount}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-9"
+                disabled={currentPage >= pageCount}
+                onClick={() => setPage(currentPage + 1)}
+                aria-label="Next page"
+              >
+                <ChevronRight className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        </>
       )}
     </div>
   )

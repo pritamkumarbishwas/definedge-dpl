@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Plus } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -57,8 +57,37 @@ export function PlayersPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { toast } = useToast()
-  const [roleFilter, setRoleFilter] = useState<PlayerRole | 'all'>('all')
-  const [includeArchived, setIncludeArchived] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const roleParam = searchParams.get('role')
+  const roleFilter = ROLE_FILTERS.some((entry) => entry.value === roleParam)
+    ? (roleParam as PlayerRole | 'all')
+    : 'all'
+  const includeArchived = searchParams.get('archived') === '1'
+  const patchParams = useCallback(
+    (patch: Record<string, string | null>) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          for (const [key, value] of Object.entries(patch)) {
+            if (value == null || value === '') next.delete(key)
+            else next.set(key, value)
+          }
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
+  const setRoleFilter = useCallback(
+    (value: PlayerRole | 'all') =>
+      patchParams({ role: value === 'all' ? null : value }),
+    [patchParams],
+  )
+  const setIncludeArchived = useCallback(
+    (checked: boolean) => patchParams({ archived: checked ? '1' : null }),
+    [patchParams],
+  )
   const [formOpen, setFormOpen] = useState(false)
   const [editingPlayer, setEditingPlayer] = useState<Player | undefined>(
     undefined,
@@ -285,6 +314,7 @@ export function PlayersPage() {
           rows={filtered}
           columns={columns}
           getRowId={(player) => player.id}
+          urlState
           searchAccessors={[
             (player) => player.name,
             (player) => player.bowlingStyle ?? '',

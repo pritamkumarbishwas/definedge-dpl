@@ -162,29 +162,6 @@ export function MatchCharts({
     [innings],
   )
 
-  const hasData = series.some((entry) => entry.overs.length > 0)
-  if (!hasData) return null
-
-  const tooltipStyle = {
-    backgroundColor: palette.surface,
-    border: `1px solid ${palette.border}`,
-    borderRadius: 8,
-    color: palette.foreground,
-    fontSize: 12,
-  }
-  const axisProps = {
-    tick: { fill: palette.axis, fontSize: 11 },
-    stroke: palette.grid,
-  }
-  const pieColors = [
-    palette.primary,
-    palette.secondary,
-    palette.tertiary,
-    palette.quaternary,
-    palette.quinary,
-  ]
-  const pieOpacity = [1, 0.72, 0.5, 0.85, 0.35]
-
   /** Accessible text summary under the Manhattan chart. */
   const manhattanSummary = useMemo(() => {
     let best: { label: string; runs: number; over: number } | undefined
@@ -209,6 +186,29 @@ export function MatchCharts({
     })
     return totals.length > 0 ? `Final scores: ${totals.join(' · ')}.` : ''
   }, [innings])
+
+  const hasData = series.some((entry) => entry.overs.length > 0)
+  if (!hasData) return null
+
+  const tooltipStyle = {
+    backgroundColor: palette.surface,
+    border: `1px solid ${palette.border}`,
+    borderRadius: 8,
+    color: palette.foreground,
+    fontSize: 12,
+  }
+  const axisProps = {
+    tick: { fill: palette.axis, fontSize: 11 },
+    stroke: palette.grid,
+  }
+  const pieColors = [
+    palette.primary,
+    palette.secondary,
+    palette.tertiary,
+    palette.quaternary,
+    palette.quinary,
+  ]
+  const pieOpacity = [1, 0.72, 0.5, 0.85, 0.35]
 
   return (
     <div className="flex flex-col gap-4">
