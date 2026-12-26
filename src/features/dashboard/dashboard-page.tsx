@@ -87,14 +87,14 @@ export function DashboardPage() {
       <StatCards range={range} />
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="flex flex-col gap-6 lg:col-span-2">
+        <div className="flex min-w-0 flex-col gap-6 lg:col-span-2">
           <LiveMatchesCard />
           <UpcomingCard />
           <RecentResultsCard />
           <TopPerformersCard range={range} />
           <RunsChartCard />
         </div>
-        <div className="flex flex-col gap-6">
+        <div className="flex min-w-0 flex-col gap-6">
           <NeedsAttentionCard />
           <ActivityFeedCard />
         </div>
