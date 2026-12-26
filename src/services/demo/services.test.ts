@@ -359,7 +359,7 @@ describe('scoring service', () => {
     // The status flip must be persisted too, or a fresh page load resurrects
     // the stale "live" badge (regression: save ran before the sync).
     const persisted = JSON.parse(
-      window.localStorage.getItem('crickethub.demo.data.v1') ?? '{}',
+      window.localStorage.getItem('crickethub.demo.data.v2') ?? '{}',
     ) as { matches: { id: string; status: string }[] }
     expect(persisted.matches.find((m) => m.id === 'match-m1')?.status).toBe(
       'completed',
@@ -492,5 +492,344 @@ describe('auth service', () => {
         }),
       ),
     ).resolves.toBeUndefined()
+  })
+})
+
+describe('teams CRUD', () => {
+  const services = createDemoServices()
+
+  it('creates, updates, archives, hides and restores a team', async () => {
+    const created = await call(() =>
+      services.teams.create({
+        name: 'Kings XI',
+        shortName: 'KXL',
+        color: '#123456',
+        homeVenue: 'Fort Ground',
+      }),
+    )
+    expect(created.name).toBe('Kings XI')
+    expect(created.shortName).toBe('KXL')
+
+    const afterCreate = await call(() => services.teams.list())
+    expect(afterCreate).toHaveLength(6)
+
+    await call(() =>
+      services.teams.update(created.id, { homeVenue: 'New Fort' }),
+    )
+    const afterUpdate = await call(() => services.teams.get(created.id))
+    expect(afterUpdate.homeVenue).toBe('New Fort')
+
+    await call(() => services.teams.archive(created.id))
+    const hidden = await call(() => services.teams.list())
+    expect(hidden.find((team) => team.id === created.id)).toBeUndefined()
+    const withArchived = await call(() =>
+      services.teams.list({ includeArchived: true }),
+    )
+    expect(
+      withArchived.find((team) => team.id === created.id)?.isArchived,
+    ).toBe(true)
+
+    await call(() => services.teams.restore(created.id))
+    const restored = await call(() => services.teams.list())
+    expect(restored.find((team) => team.id === created.id)).toBeTruthy()
+  })
+
+  it('rejects duplicate names and oversized short names', async () => {
+    await expect(
+      call(() =>
+        services.teams.create({
+          name: 'Titans CC',
+          shortName: 'TTN',
+          color: '#000000',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() =>
+        services.teams.create({
+          name: 'Wanderers',
+          shortName: 'WANDERERS',
+          color: '#000000',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+})
+
+describe('players CRUD', () => {
+  const services = createDemoServices()
+
+  it('creates a player and forces privacy for minors', async () => {
+    const created = await call(() =>
+      services.players.create({
+        name: 'New Batter',
+        role: 'batter',
+        isMinor: true,
+        profilePrivate: false,
+      }),
+    )
+    expect(created.isMinor).toBe(true)
+    expect(created.profilePrivate).toBe(true)
+
+    const list = await call(() => services.players.list())
+    expect(list).toHaveLength(61)
+  })
+
+  it('archives and restores a player', async () => {
+    const players = await call(() => services.players.list())
+    const target = players[0]
+    await call(() => services.players.archive(target.id))
+    const hidden = await call(() => services.players.list())
+    expect(hidden.find((player) => player.id === target.id)).toBeUndefined()
+    await call(() => services.players.restore(target.id))
+    const shown = await call(() => services.players.list())
+    expect(shown.find((player) => player.id === target.id)).toBeTruthy()
+  })
+})
+
+describe('matches CRUD and lifecycle', () => {
+  const services = createDemoServices()
+
+  it('creates a match and validates the two teams differ', async () => {
+    const teams = await call(() => services.teams.list())
+    const match = await call(() =>
+      services.matches.create({
+        teamAId: teams[0].id,
+        teamBId: teams[1].id,
+        venue: 'Test Oval',
+        startsAt: '2027-02-01T09:30:00.000Z',
+        format: 'T20',
+        oversLimit: 20,
+      }),
+    )
+    expect(match.status).toBe('upcoming')
+
+    await expect(
+      call(() =>
+        services.matches.create({
+          teamAId: teams[0].id,
+          teamBId: teams[0].id,
+          venue: 'Test Oval',
+          startsAt: '2027-02-01T09:30:00.000Z',
+          format: 'T20',
+          oversLimit: 20,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('starts an upcoming match, creating innings and a notification', async () => {
+    const started = await call(() => services.matches.start('match-u3'))
+    expect(started.status).toBe('live')
+
+    const detail = await call(() => services.matches.get('match-u3'))
+    expect(detail.innings).toHaveLength(2)
+
+    const notifications = await call(() => services.notifications.list())
+    const startedNotice = notifications.find(
+      (notification) =>
+        notification.type === 'match-started' &&
+        notification.entityId === 'match-u3',
+    )
+    expect(startedNotice).toBeTruthy()
+
+    await expect(
+      call(() => services.matches.start('match-u3')),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('notifies when a scorer is assigned through update', async () => {
+    await call(() =>
+      services.matches.update('match-u2', { scorerUserId: 'user-meera' }),
+    )
+    const notifications = await call(() => services.notifications.list())
+    expect(
+      notifications.some(
+        (notification) =>
+          notification.type === 'scorer-assigned' &&
+          notification.entityId === 'match-u2',
+      ),
+    ).toBe(true)
+  })
+
+  it('publishes a result notification when the chase is won', async () => {
+    for (const runs of [6, 6, 6, 6, 3]) {
+      await call(() =>
+        services.scoring.recordBall({
+          inningsId: 'match-m1-innings-2',
+          runsOffBat: runs,
+        }),
+      )
+    }
+    const notifications = await call(() => services.notifications.list())
+    const published = notifications.find(
+      (notification) =>
+        notification.type === 'result-published' &&
+        notification.entityId === 'match-m1',
+    )
+    expect(published).toBeTruthy()
+    expect(published?.body).toContain('won by')
+  })
+
+  it('hides archived matches from the default list', async () => {
+    await call(() => services.matches.archive('match-u3'))
+    const visible = await call(() => services.matches.list())
+    expect(
+      visible.find((entry) => entry.match.id === 'match-u3'),
+    ).toBeUndefined()
+    const all = await call(() =>
+      services.matches.list({ includeArchived: true }),
+    )
+    expect(all.find((entry) => entry.match.id === 'match-u3')).toBeTruthy()
+  })
+
+  it('exposes per-over summaries for charts', async () => {
+    const detail = await call(() => services.matches.get('match-m1'))
+    const first = detail.innings[0]
+    expect(first.overSummary.length).toBeGreaterThan(0)
+    const totalRuns = first.overSummary.reduce(
+      (sum, over) => sum + over.runs,
+      0,
+    )
+    expect(totalRuns).toBe(first.state.runs)
+    const last = first.overSummary[first.overSummary.length - 1]
+    expect(last.cumulativeRuns).toBe(first.state.runs)
+  })
+})
+
+describe('notifications, claims, activity and users', () => {
+  const services = createDemoServices()
+
+  it('seeds all four notification types and counts unread', async () => {
+    const notifications = await call(() => services.notifications.list())
+    const types = new Set(notifications.map((entry) => entry.type))
+    expect(types.has('match-started')).toBe(true)
+    expect(types.has('result-published')).toBe(true)
+    expect(types.has('claim-requested')).toBe(true)
+    expect(types.has('scorer-assigned')).toBe(true)
+    expect(notifications.some((entry) => !entry.readAt)).toBe(true)
+    // Newest first.
+    for (let i = 1; i < notifications.length; i += 1) {
+      expect(
+        notifications[i - 1].createdAt.localeCompare(
+          notifications[i].createdAt,
+        ),
+      ).toBeGreaterThanOrEqual(0)
+    }
+  })
+
+  it('marks one and then all notifications read', async () => {
+    const before = await call(() => services.notifications.list())
+    const unread = before.find((entry) => !entry.readAt)
+    expect(unread).toBeTruthy()
+
+    const afterOne = await call(() =>
+      services.notifications.markRead(unread!.id),
+    )
+    expect(
+      afterOne.find((entry) => entry.id === unread!.id)?.readAt,
+    ).toBeTruthy()
+
+    const afterAll = await call(() => services.notifications.markAllRead())
+    expect(afterAll.every((entry) => entry.readAt)).toBe(true)
+  })
+
+  it('creates a claim, notifies, then approves it into the squad', async () => {
+    const claim = await call(() =>
+      services.claims.create({
+        playerId: 'player-eagles-3',
+        teamId: 'team-lions',
+        message: 'Would love to play senior cricket.',
+      }),
+    )
+    expect(claim.status).toBe('pending')
+
+    const notifications = await call(() => services.notifications.list())
+    expect(
+      notifications.some(
+        (entry) =>
+          entry.type === 'claim-requested' && entry.entityId === claim.id,
+      ),
+    ).toBe(true)
+
+    // A duplicate pending claim for the same pair is rejected.
+    await expect(
+      call(() =>
+        services.claims.create({
+          playerId: 'player-eagles-3',
+          teamId: 'team-lions',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+
+    const approved = await call(() =>
+      services.claims.decide(claim.id, 'approved', 'Welcome aboard'),
+    )
+    expect(approved.status).toBe('approved')
+
+    const detail = await call(() => services.players.get('player-eagles-3'))
+    expect(detail.squads.some((squad) => squad.team.id === 'team-lions')).toBe(
+      true,
+    )
+
+    // Deciding twice is rejected.
+    await expect(
+      call(() => services.claims.decide(claim.id, 'declined')),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('rejects a claim for a player already in the squad', async () => {
+    await expect(
+      call(() =>
+        services.claims.create({
+          playerId: 'player-falcons-1',
+          teamId: 'team-falcons',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('lists activity newest first with seeded entries', async () => {
+    const activity = await call(() => services.activity.list())
+    expect(activity.length).toBeGreaterThan(10)
+    for (let i = 1; i < activity.length; i += 1) {
+      expect(
+        activity[i - 1].createdAt.localeCompare(activity[i].createdAt),
+      ).toBeGreaterThanOrEqual(0)
+    }
+    expect(activity.some((entry) => entry.action === 'team.created')).toBe(true)
+  })
+
+  it('lists users with their org roles', async () => {
+    const users = await call(() => services.users.list())
+    expect(users).toHaveLength(12)
+    const priya = users.find((user) => user.id === 'user-priya')
+    expect(priya?.role).toBe('admin')
+  })
+})
+
+describe('settings preferences', () => {
+  const services = createDemoServices()
+
+  it('defaults to the Asia/Kolkata timezone', async () => {
+    const preferences = await call(() => services.settings.getPreferences())
+    expect(preferences.timezone).toBe('Asia/Kolkata')
+  })
+
+  it('persists a new timezone and rejects unknown zones', async () => {
+    const updated = await call(() =>
+      services.settings.setPreferences({ timezone: 'UTC' }),
+    )
+    expect(updated.timezone).toBe('UTC')
+    const persisted = JSON.parse(
+      window.localStorage.getItem('crickethub.demo.preferences.v1') ?? '{}',
+    ) as { timezone: string }
+    expect(persisted.timezone).toBe('UTC')
+
+    await expect(
+      call(() =>
+        services.settings.setPreferences({ timezone: 'Mars/Olympus' }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
   })
 })

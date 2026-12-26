@@ -1,20 +1,22 @@
 import type {
+  ActivityLogEntry,
   BallEvent,
   Innings,
   Match,
   MatchEvent,
   MatchPlayer,
   MatchStatus,
+  Notification,
   OrgMember,
   Organization,
   Player,
+  SquadClaim,
   Team,
   TeamPlayer,
   Tournament,
   TournamentPoints,
   User,
 } from '@/types/domain'
-
 import { simulateInnings } from './innings'
 import { createRng, pick, type Rng } from './prng'
 
@@ -34,6 +36,9 @@ export interface SeedData {
   matchEvents: MatchEvent[]
   tournaments: Tournament[]
   tournamentPoints: TournamentPoints[]
+  notifications: Notification[]
+  squadClaims: SquadClaim[]
+  activityLog: ActivityLogEntry[]
 }
 
 const FALCONS = 'team-falcons'
@@ -669,6 +674,20 @@ export function createSeedData(): SeedData {
     },
   ]
 
+  const teamName = (id: string): string =>
+    teams.find((team) => team.id === id)?.name ?? id
+  const userName = (id: string): string =>
+    users.find((user) => user.id === id)?.name ?? id
+  const playerName = (id: string): string =>
+    players.find((player) => player.id === id)?.name ?? id
+
+  const engagement = buildEngagementData({
+    matches,
+    teamName,
+    userName,
+    playerName,
+  })
+
   return {
     organization,
     users,
@@ -683,5 +702,231 @@ export function createSeedData(): SeedData {
     matchEvents,
     tournaments,
     tournamentPoints,
+    notifications: engagement.notifications,
+    squadClaims: engagement.squadClaims,
+    activityLog: engagement.activityLog,
   }
+}
+
+// ---------------------------------------------------------------------------
+// Notifications, squad claims and activity log
+// ---------------------------------------------------------------------------
+
+const ADMIN_ID = 'user-priya'
+
+/** Everything seeded before this instant counts as read in the demo. */
+const READ_CUTOVER = '2026-12-24T00:00:00.000Z'
+
+function buildEngagementData(input: {
+  matches: Match[]
+  teamName: (teamId: string) => string
+  userName: (userId: string) => string
+  playerName: (playerId: string) => string
+}): {
+  notifications: Notification[]
+  squadClaims: SquadClaim[]
+  activityLog: ActivityLogEntry[]
+} {
+  const { matches, teamName, userName, playerName } = input
+  const orgId = 'org-metro'
+  const notifications: Notification[] = []
+  const activityLog: ActivityLogEntry[] = []
+  let notificationSeq = 0
+  let activitySeq = 0
+
+  function addNotification(
+    entry: Omit<Notification, 'id' | 'orgId' | 'readAt'> & {
+      readAt?: string
+    },
+  ): void {
+    notificationSeq += 1
+    const read =
+      'readAt' in entry
+        ? entry.readAt
+        : entry.createdAt < READ_CUTOVER
+          ? entry.createdAt
+          : undefined
+    notifications.push({
+      id: `notif-${notificationSeq}`,
+      orgId,
+      ...entry,
+      ...(read ? { readAt: read } : {}),
+    })
+  }
+
+  function addActivity(entry: Omit<ActivityLogEntry, 'id' | 'orgId'>): void {
+    activitySeq += 1
+    activityLog.push({ id: `act-${activitySeq}`, orgId, ...entry })
+  }
+
+  for (const def of TEAM_DEFS) {
+    addActivity({
+      actorUserId: ADMIN_ID,
+      action: 'team.created',
+      entityType: 'team',
+      entityId: def.id,
+      entityLabel: def.name,
+      createdAt: CREATED_AT,
+    })
+  }
+
+  addActivity({
+    actorUserId: ADMIN_ID,
+    action: 'tournament.created',
+    entityType: 'tournament',
+    entityId: 'tournament-winter-cup',
+    entityLabel: 'Winter Cup',
+    createdAt: CREATED_AT,
+  })
+
+  for (const def of MATCH_DEFS) {
+    const match = matches.find((m) => m.id === def.id)
+    if (!match) continue
+    const label = `${teamName(def.teamAId)} v ${teamName(def.teamBId)}`
+
+    addActivity({
+      actorUserId: ADMIN_ID,
+      action: 'match.created',
+      entityType: 'match',
+      entityId: def.id,
+      entityLabel: label,
+      createdAt: CREATED_AT,
+    })
+
+    if (def.scorerUserId) {
+      const scorerName = userName(def.scorerUserId)
+      addActivity({
+        actorUserId: ADMIN_ID,
+        action: 'scorer.assigned',
+        entityType: 'scorer',
+        entityId: def.scorerUserId,
+        entityLabel: `${scorerName} — ${label}`,
+        createdAt: CREATED_AT,
+      })
+      addNotification({
+        type: 'scorer-assigned',
+        title: 'Scorer assigned',
+        body: `${scorerName} was assigned to ${label}.`,
+        entityType: 'match',
+        entityId: def.id,
+        actorUserId: ADMIN_ID,
+        createdAt: CREATED_AT,
+      })
+    }
+
+    if (def.status === 'live') {
+      addActivity({
+        actorUserId: def.scorerUserId ?? ADMIN_ID,
+        action: 'match.started',
+        entityType: 'match',
+        entityId: def.id,
+        entityLabel: label,
+        createdAt: def.startsAt,
+      })
+      addNotification({
+        type: 'match-started',
+        title: 'Match started',
+        body: `${label} is now live at ${def.venue}.`,
+        entityType: 'match',
+        entityId: def.id,
+        actorUserId: def.scorerUserId ?? ADMIN_ID,
+        createdAt: def.startsAt,
+      })
+    }
+
+    if (def.status === 'completed' && def.innings.length >= 2) {
+      const [first, second] = def.innings
+      const resultText = seededResultText(first, second, teamName)
+      const endedAt = new Date(
+        Date.parse(def.startsAt) + 3 * 60 * 60 * 1000,
+      ).toISOString()
+      addActivity({
+        actorUserId: def.scorerUserId ?? ADMIN_ID,
+        action: 'match.updated',
+        entityType: 'match',
+        entityId: def.id,
+        entityLabel: `${label} — result published`,
+        createdAt: endedAt,
+      })
+      addNotification({
+        type: 'result-published',
+        title: 'Result published',
+        body: `${label}: ${resultText}.`,
+        entityType: 'match',
+        entityId: def.id,
+        actorUserId: def.scorerUserId ?? ADMIN_ID,
+        createdAt: endedAt,
+      })
+    }
+  }
+
+  // Squad claims: one pending (drives the unread "claim requested" bell
+  // entry) and one declined for history. Approving a claim through the UI is
+  // what creates the squad registration.
+  const squadClaims: SquadClaim[] = [
+    {
+      id: 'claim-1',
+      orgId,
+      playerId: 'player-hawks-6',
+      teamId: TITANS,
+      status: 'pending',
+      message: 'Available for midweek friendlies — happy to travel.',
+      createdAt: '2026-12-25T14:00:00.000Z',
+    },
+    {
+      id: 'claim-2',
+      orgId,
+      playerId: 'player-lions-4',
+      teamId: EAGLES,
+      status: 'declined',
+      message: 'Looking for more senior cricket.',
+      createdAt: '2026-12-16T10:30:00.000Z',
+      decidedAt: '2026-12-17T09:00:00.000Z',
+      decidedByUserId: ADMIN_ID,
+      decisionNote: 'Squad is full for the season.',
+    },
+  ]
+
+  addActivity({
+    action: 'claim.requested',
+    entityType: 'claim',
+    entityId: 'claim-1',
+    entityLabel: `${playerName('player-hawks-6')} → ${teamName(TITANS)}`,
+    createdAt: '2026-12-25T14:00:00.000Z',
+  })
+  addNotification({
+    type: 'claim-requested',
+    title: 'Claim requested',
+    body: `${playerName('player-hawks-6')} requested to join ${teamName(TITANS)}. Review the claim to approve or decline.`,
+    entityType: 'claim',
+    entityId: 'claim-1',
+    createdAt: '2026-12-25T14:00:00.000Z',
+  })
+  addActivity({
+    actorUserId: ADMIN_ID,
+    action: 'claim.declined',
+    entityType: 'claim',
+    entityId: 'claim-2',
+    entityLabel: `${playerName('player-lions-4')} → ${teamName(EAGLES)}`,
+    createdAt: '2026-12-17T09:00:00.000Z',
+  })
+
+  return { notifications, squadClaims, activityLog }
+}
+
+function seededResultText(
+  first: { battingTeamId: string; runs: number; wickets: number },
+  second: { battingTeamId: string; runs: number; wickets: number },
+  teamName: (teamId: string) => string,
+): string {
+  if (second.runs > first.runs) {
+    const wicketsInHand = Math.max(0, 10 - second.wickets)
+    const unit = wicketsInHand === 1 ? 'wicket' : 'wickets'
+    return `${teamName(second.battingTeamId)} won by ${wicketsInHand} ${unit}`
+  }
+  if (first.runs > second.runs) {
+    const margin = first.runs - second.runs
+    return `${teamName(first.battingTeamId)} won by ${margin} ${margin === 1 ? 'run' : 'runs'}`
+  }
+  return 'match tied'
 }

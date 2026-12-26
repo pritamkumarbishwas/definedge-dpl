@@ -1,5 +1,7 @@
 import type { InningsState } from '@/engine'
 import type {
+  ActivityLogEntry,
+  ClaimStatus,
   ExtraType,
   Id,
   Innings,
@@ -7,8 +9,11 @@ import type {
   MatchEvent,
   MatchPlayer,
   MatchStatus,
+  Notification,
   OrgRole,
   Player,
+  PlayerRole,
+  SquadClaim,
   Team,
   Tournament,
   TournamentPoints,
@@ -34,6 +39,70 @@ export class ServiceError extends Error {
     this.name = 'ServiceError'
     this.code = code
   }
+}
+
+// ---------------------------------------------------------------------------
+// Mutation inputs (CRUD)
+// ---------------------------------------------------------------------------
+
+export interface TeamInput {
+  name: string
+  shortName: string
+  color: string
+  homeVenue?: string
+  photoUrl?: string
+}
+
+export interface PlayerInput {
+  name: string
+  role: PlayerRole
+  battingStyle?: 'right-hand' | 'left-hand'
+  bowlingStyle?: string
+  isMinor: boolean
+  profilePrivate: boolean
+  email?: string
+  phone?: string
+  photoUrl?: string
+}
+
+export interface MatchInput {
+  teamAId: Id
+  teamBId: Id
+  venue: string
+  city?: string
+  /** ISO-8601 timestamp. */
+  startsAt: string
+  format: Match['format']
+  /** Null for unlimited-overs play. */
+  oversLimit: number | null
+  tournamentId?: Id
+  scorerUserId?: Id
+}
+
+export interface TournamentInput {
+  name: string
+  format: Match['format']
+  teamIds: Id[]
+  venue?: string
+  /** Date-only string, YYYY-MM-DD. */
+  startDate?: string
+  endDate?: string
+  pointsPerWin: number
+  pointsPerTie: number
+}
+
+export interface CreateClaimInput {
+  playerId: Id
+  teamId: Id
+  message?: string
+}
+
+/** A user with their org role, used for scorer assignment pickers. */
+export interface OrgUser {
+  id: Id
+  name: string
+  email: string
+  role: OrgRole
 }
 
 // ---------------------------------------------------------------------------
@@ -109,11 +178,23 @@ export interface MatchSummary {
   result?: MatchResult
 }
 
+/** Per-over aggregates for one innings, used by the match charts. */
+export interface OverSummary {
+  /** 1-indexed over number. */
+  over: number
+  runs: number
+  wickets: number
+  cumulativeRuns: number
+  cumulativeWickets: number
+}
+
 /** An innings paired with its fully reduced, display-ready state. */
 export interface InningsWithState {
   innings: Innings
   team: Team
   state: InningsState
+  /** Per-over run/wicket aggregates, oldest first. */
+  overSummary: OverSummary[]
   /** Batter at the crease now, after the last delivery's rotation. */
   currentStrikerId?: string
   currentNonStrikerId?: string
@@ -137,8 +218,15 @@ export interface MatchDetail {
 }
 
 export interface MatchesApi {
-  list(): Promise<MatchSummary[]>
+  /** Archived matches are excluded unless includeArchived is set. */
+  list(options?: { includeArchived?: boolean }): Promise<MatchSummary[]>
   get(matchId: Id): Promise<MatchDetail>
+  create(input: MatchInput): Promise<Match>
+  update(matchId: Id, patch: Partial<MatchInput>): Promise<Match>
+  /** Flips an upcoming match to live, creating both innings if needed. */
+  start(matchId: Id): Promise<Match>
+  archive(matchId: Id): Promise<Match>
+  restore(matchId: Id): Promise<Match>
 }
 
 // ---------------------------------------------------------------------------
@@ -163,14 +251,24 @@ export interface PlayerDetail extends Player {
 }
 
 export interface TeamsApi {
-  list(): Promise<Team[]>
+  /** Archived teams are excluded unless includeArchived is set. */
+  list(options?: { includeArchived?: boolean }): Promise<Team[]>
   get(teamId: Id): Promise<TeamDetail>
+  create(input: TeamInput): Promise<Team>
+  update(teamId: Id, patch: Partial<TeamInput>): Promise<Team>
+  archive(teamId: Id): Promise<Team>
+  restore(teamId: Id): Promise<Team>
 }
 
 export interface PlayersApi {
-  list(): Promise<Player[]>
+  /** Archived players are excluded unless includeArchived is set. */
+  list(options?: { includeArchived?: boolean }): Promise<Player[]>
   get(playerId: Id): Promise<PlayerDetail>
   listByTeam(teamId: Id): Promise<Player[]>
+  create(input: PlayerInput): Promise<Player>
+  update(playerId: Id, patch: Partial<PlayerInput>): Promise<Player>
+  archive(playerId: Id): Promise<Player>
+  restore(playerId: Id): Promise<Player>
 }
 
 // ---------------------------------------------------------------------------
@@ -213,8 +311,59 @@ export interface TournamentDetail {
 }
 
 export interface TournamentsApi {
-  list(): Promise<Tournament[]>
+  /** Archived tournaments are excluded unless includeArchived is set. */
+  list(options?: { includeArchived?: boolean }): Promise<Tournament[]>
   get(tournamentId: Id): Promise<TournamentDetail>
+  create(input: TournamentInput): Promise<Tournament>
+  update(tournamentId: Id, patch: Partial<TournamentInput>): Promise<Tournament>
+  archive(tournamentId: Id): Promise<Tournament>
+  restore(tournamentId: Id): Promise<Tournament>
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+export interface NotificationsApi {
+  /** Newest first. */
+  list(): Promise<Notification[]>
+  markRead(notificationId: Id): Promise<Notification[]>
+  markAllRead(): Promise<Notification[]>
+}
+
+// ---------------------------------------------------------------------------
+// Squad claims
+// ---------------------------------------------------------------------------
+
+export interface SquadClaimWithNames extends SquadClaim {
+  playerName: string
+  teamName: string
+}
+
+export interface ClaimsApi {
+  /** Newest first, optionally filtered by status. */
+  list(filter?: { status?: ClaimStatus }): Promise<SquadClaimWithNames[]>
+  create(input: CreateClaimInput): Promise<SquadClaim>
+  /** Approve creates the squad registration; decline records the note. */
+  decide(
+    claimId: Id,
+    decision: 'approved' | 'declined',
+    note?: string,
+  ): Promise<SquadClaim>
+}
+
+// ---------------------------------------------------------------------------
+// Activity log & users
+// ---------------------------------------------------------------------------
+
+export interface ActivityApi {
+  /** Newest first. */
+  list(): Promise<ActivityLogEntry[]>
+}
+
+export interface UsersApi {
+  /** Every org member with their role, for scorer pickers and filters. */
+  list(): Promise<OrgUser[]>
 }
 
 // ---------------------------------------------------------------------------
@@ -232,11 +381,19 @@ export interface AppSettings {
   devControls: DevControlState
 }
 
+/** Org-wide display preferences. Timezone defaults to Asia/Kolkata. */
+export interface UserPreferences {
+  /** IANA timezone name; dates render as DD MMM YYYY in this zone. */
+  timezone: string
+}
+
 export interface SettingsApi {
   get(): Promise<AppSettings>
   setDevControls(patch: Partial<DevControlState>): Promise<AppSettings>
   /** Wipe persisted demo data and reseed from scratch. */
   resetDemoData(): Promise<void>
+  getPreferences(): Promise<UserPreferences>
+  setPreferences(patch: Partial<UserPreferences>): Promise<UserPreferences>
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +408,18 @@ export interface ServiceBundle {
   scoring: ScoringApi
   tournaments: TournamentsApi
   settings: SettingsApi
+  notifications: NotificationsApi
+  claims: ClaimsApi
+  activity: ActivityApi
+  users: UsersApi
 }
 
 /** Re-exported for convenience so feature code imports status from one place. */
 export type { MatchStatus }
+export type {
+  ActivityLogEntry,
+  ClaimStatus,
+  Notification,
+  NotificationType,
+  SquadClaim,
+} from '@/types/domain'

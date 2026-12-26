@@ -1,6 +1,7 @@
 import { Swords } from 'lucide-react'
 import { Outlet } from 'react-router'
 
+import { RouteBoundary } from '@/app/route-error-boundary'
 import { ThemeToggle } from '@/components/layout/theme-toggle'
 
 function BrandMark({ className }: { className?: string }) {
@@ -56,7 +57,9 @@ export function AuthShell() {
         </div>
         <div className="flex flex-1 items-center justify-center px-5 pb-10">
           <div className="w-full max-w-sm">
-            <Outlet />
+            <RouteBoundary>
+              <Outlet />
+            </RouteBoundary>
           </div>
         </div>
       </div>

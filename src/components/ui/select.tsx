@@ -21,6 +21,8 @@ export interface SelectProps {
   disabled?: boolean
   className?: string
   name?: string
+  /** Renders the required marker (red *) and sets aria-required. */
+  isRequired?: boolean
 }
 
 export function Select({
@@ -34,6 +36,7 @@ export function Select({
   disabled,
   className,
   name,
+  isRequired,
 }: SelectProps) {
   const id = useId()
   const describedBy = error ? `${id}-error` : hint ? `${id}-hint` : undefined
@@ -46,6 +49,14 @@ export function Select({
           className="mb-1.5 block text-caption font-medium text-foreground"
         >
           {label}
+          {isRequired ? (
+            <>
+              <span className="ml-0.5 text-danger" aria-hidden="true">
+                *
+              </span>
+              <span className="sr-only"> (required)</span>
+            </>
+          ) : null}
         </label>
       ) : null}
       <SelectPrimitive.Root
@@ -57,6 +68,7 @@ export function Select({
           id={id}
           name={name}
           aria-invalid={error ? true : undefined}
+          aria-required={isRequired ? true : undefined}
           aria-describedby={describedBy}
           className={cn(
             'flex h-11 w-full items-center justify-between gap-2 rounded-control border bg-surface px-3 text-body text-foreground transition-colors data-[placeholder]:text-muted disabled:cursor-not-allowed disabled:bg-disabled disabled:text-disabled-foreground',

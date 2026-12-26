@@ -5,6 +5,7 @@ import { ErrorBoundary } from '@/app/error-boundary'
 import { ThemeProvider } from '@/components/layout/theme-provider'
 import { ToastProvider } from '@/components/ui/toast'
 import { AuthProvider } from '@/features/auth/auth-context'
+import { SettingsProvider } from '@/features/settings/settings-context'
 
 function createQueryClient() {
   return new QueryClient({
@@ -25,9 +26,11 @@ export function Providers({ children }: { children: ReactNode }) {
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
-          <AuthProvider>
-            <ToastProvider>{children}</ToastProvider>
-          </AuthProvider>
+          <SettingsProvider>
+            <AuthProvider>
+              <ToastProvider>{children}</ToastProvider>
+            </AuthProvider>
+          </SettingsProvider>
         </ThemeProvider>
       </QueryClientProvider>
     </ErrorBoundary>

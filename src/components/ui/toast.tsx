@@ -14,11 +14,18 @@ import { cn } from '@/lib/utils'
 
 export type ToastVariant = 'default' | 'success' | 'danger' | 'warning'
 
+export interface ToastAction {
+  label: string
+  onClick: () => void
+}
+
 export interface ToastInput {
   title: string
   description?: string
   variant?: ToastVariant
   duration?: number
+  /** Optional inline action, e.g. Undo on an archive toast (8s window). */
+  action?: ToastAction
 }
 
 interface ToastItem extends ToastInput {
@@ -100,6 +107,7 @@ function ToastViewport({
   return createPortal(
     <div
       aria-live="polite"
+      data-toast-viewport=""
       className="fixed bottom-4 right-4 z-[100] flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2"
     >
       {toasts.map((item) => (
@@ -129,6 +137,18 @@ function ToastCard({
         <p className="text-body font-medium text-foreground">{toast.title}</p>
         {toast.description ? (
           <p className="mt-0.5 text-caption text-muted">{toast.description}</p>
+        ) : null}
+        {toast.action ? (
+          <button
+            type="button"
+            onClick={() => {
+              toast.action?.onClick()
+              onDismiss(toast.id)
+            }}
+            className="mt-2 rounded-control text-caption font-semibold text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            {toast.action.label}
+          </button>
         ) : null}
       </div>
       <button

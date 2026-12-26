@@ -1,6 +1,6 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import type { HTMLAttributes } from 'react'
+import type { ComponentPropsWithoutRef, HTMLAttributes } from 'react'
 
 import { cn } from '@/lib/utils'
 
@@ -12,7 +12,7 @@ export function DialogContent({
   className,
   children,
   ...props
-}: HTMLAttributes<HTMLDivElement>) {
+}: ComponentPropsWithoutRef<typeof DialogPrimitive.Content>) {
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50" />

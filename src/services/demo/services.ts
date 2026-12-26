@@ -1,12 +1,18 @@
 import { reduce, type InningsState } from '@/engine'
+import { DEFAULT_TIMEZONE, isValidTimeZone } from '@/lib/date'
 import type {
+  ActivityLogEntry,
   BallEvent,
   Id,
   Innings,
   Match,
+  MatchEvent,
   MatchStatus,
+  Notification,
   OrgMember,
   Player,
+  PlayerRole,
+  SquadClaim,
   Team,
   User,
 } from '@/types/domain'
@@ -14,29 +20,103 @@ import type {
 import { devControls } from '../dev-controls'
 import {
   ServiceError,
+  type ActivityApi,
   type AppSettings,
   type AuthApi,
   type AuthSession,
+  type ClaimsApi,
   type MatchesApi,
   type MatchDetail,
+  type MatchInput,
   type MatchResult,
   type MatchSummary,
+  type NotificationsApi,
+  type OrgUser,
+  type OverSummary,
+  type PlayerInput,
   type PlayersApi,
   type ScoringApi,
   type SettingsApi,
   type ServiceBundle,
   type TeamDetail,
+  type TeamInput,
   type TeamsApi,
+  type TournamentInput,
   type TournamentsApi,
   type TournamentDetail,
   type TournamentStanding,
+  type UserPreferences,
+  type UsersApi,
 } from '../types'
 import { computeCurrentBatters, computeNextBallContext } from './progression'
 import { readJson, removeKey, simulate, store, writeJson } from './store'
 
 const SESSION_KEY = 'crickethub.demo.session.v1'
+const PREFERENCES_KEY = 'crickethub.demo.preferences.v1'
 const DEMO_PASSWORD = 'demo1234'
 const DEFAULT_ADMIN_ID = 'user-priya'
+
+const MATCH_FORMATS = ['T10', 'T20', 'ODI', 'CUSTOM'] as const
+const PLAYER_ROLES: PlayerRole[] = [
+  'batter',
+  'bowler',
+  'all-rounder',
+  'wicket-keeper',
+]
+
+// ---------------------------------------------------------------------------
+// Shared mutation helpers
+// ---------------------------------------------------------------------------
+
+let liveIdCounter = 0
+
+function nextId(prefix: string): string {
+  liveIdCounter += 1
+  return `${prefix}-${Date.now()}-${liveIdCounter}`
+}
+
+/** The signed-in user's id, used as the activity-log actor. */
+function currentActorId(): Id | undefined {
+  const session = readJson<AuthSession | null>(SESSION_KEY, null)
+  return session?.user.id
+}
+
+function orgId(): Id {
+  return store.get().organization.id
+}
+
+function requireText(value: string | undefined, label: string): string {
+  const trimmed = value?.trim()
+  if (!trimmed) {
+    throw new ServiceError(`${label} is required.`, 'validation')
+  }
+  return trimmed
+}
+
+function pushNotification(
+  input: Omit<Notification, 'id' | 'orgId'>,
+): Notification {
+  const notification: Notification = {
+    id: nextId('notif'),
+    orgId: orgId(),
+    ...input,
+  }
+  store.get().notifications.push(notification)
+  return notification
+}
+
+function logActivity(input: Omit<ActivityLogEntry, 'id' | 'orgId'>): void {
+  const entry: ActivityLogEntry = {
+    id: nextId('act'),
+    orgId: orgId(),
+    ...input,
+  }
+  store.get().activityLog.push(entry)
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
 
 // ---------------------------------------------------------------------------
 // Store query helpers
@@ -54,6 +134,36 @@ function teamName(teamId: Id): string {
 
 function inningsEvents(inningsId: Id): BallEvent[] {
   return store.get().ballEvents.filter((event) => event.inningsId === inningsId)
+}
+
+/**
+ * Groups the active (non-voided) deliveries of an innings into per-over run
+ * and wicket totals with running cumulative counts, for the match charts.
+ */
+function computeOverSummary(events: BallEvent[]): OverSummary[] {
+  const byOver = new Map<number, { runs: number; wickets: number }>()
+  for (const event of events) {
+    if (event.isVoided) continue
+    const entry = byOver.get(event.over) ?? { runs: 0, wickets: 0 }
+    entry.runs += event.totalRuns
+    if (event.isWicket) entry.wickets += 1
+    byOver.set(event.over, entry)
+  }
+  let cumulativeRuns = 0
+  let cumulativeWickets = 0
+  return [...byOver.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([over, entry]) => {
+      cumulativeRuns += entry.runs
+      cumulativeWickets += entry.wickets
+      return {
+        over,
+        runs: entry.runs,
+        wickets: entry.wickets,
+        cumulativeRuns,
+        cumulativeWickets,
+      }
+    })
 }
 
 function playersByTeam(teamId: Id): Player[] {
@@ -114,18 +224,41 @@ function reduceInnings(inningsId: Id): InningsState {
 
 /**
  * Keeps match status in step with the innings data: a live match whose every
- * innings is complete becomes 'completed', and an undo that reopens an innings
- * flips it back to 'live'. Matches in other seeded states are left alone.
+ * innings is complete becomes 'completed' (publishing a result notification),
+ * and an undo that reopens an innings flips it back to 'live'. Matches in
+ * other seeded states are left alone.
  */
 function syncMatchStatus(matchId: Id): void {
   const data = store.get()
   const match = data.matches.find((m) => m.id === matchId)
   if (!match) return
-  const innings = data.innings.filter((i) => i.matchId === matchId)
-  if (innings.length === 0) return
-  const allComplete = innings.every((i) => reduceInnings(i.id).isComplete)
-  if (allComplete && innings.length >= 2 && match.status === 'live') {
+  const entries = data.innings
+    .filter((i) => i.matchId === matchId)
+    .sort((a, b) => a.battingOrder - b.battingOrder)
+    .map((innings) => ({ innings, state: reduceInnings(innings.id) }))
+  if (entries.length === 0) return
+  const allComplete = entries.every((entry) => entry.state.isComplete)
+  if (allComplete && entries.length >= 2 && match.status === 'live') {
     match.status = 'completed'
+    const label = `${teamName(match.teamAId)} v ${teamName(match.teamBId)}`
+    const result = computeMatchResult(match, entries, teamName)
+    pushNotification({
+      type: 'result-published',
+      title: 'Result published',
+      body: `${label}: ${result?.description ?? 'match completed'}.`,
+      entityType: 'match',
+      entityId: match.id,
+      actorUserId: currentActorId(),
+      createdAt: nowIso(),
+    })
+    logActivity({
+      actorUserId: currentActorId(),
+      action: 'match.updated',
+      entityType: 'match',
+      entityId: match.id,
+      entityLabel: `${label} — result published`,
+      createdAt: nowIso(),
+    })
   } else if (!allComplete && match.status === 'completed') {
     match.status = 'live'
   }
@@ -364,6 +497,7 @@ function toDetail(match: Match): MatchDetail {
         innings,
         team: requireTeam(innings.teamId),
         state: reduceInnings(innings.id),
+        overSummary: computeOverSummary(activeEvents),
         currentStrikerId: current?.strikerId,
         currentNonStrikerId: current?.nonStrikerId,
         currentBowlerId: activeEvents[activeEvents.length - 1]?.bowlerId,
@@ -387,20 +521,91 @@ function toDetail(match: Match): MatchDetail {
   }
 }
 
+function validateMatchShape(
+  input: Pick<
+    MatchInput,
+    'teamAId' | 'teamBId' | 'venue' | 'startsAt' | 'format' | 'oversLimit'
+  > & { tournamentId?: Id; scorerUserId?: Id },
+): void {
+  if (input.teamAId === input.teamBId) {
+    throw new ServiceError('A match needs two different teams.', 'validation')
+  }
+  requireTeam(input.teamAId)
+  requireTeam(input.teamBId)
+  requireText(input.venue, 'Venue')
+  if (!input.startsAt || Number.isNaN(Date.parse(input.startsAt))) {
+    throw new ServiceError('Start date and time is required.', 'validation')
+  }
+  if (!(MATCH_FORMATS as readonly string[]).includes(input.format)) {
+    throw new ServiceError('Unknown match format.', 'validation')
+  }
+  if (
+    input.oversLimit != null &&
+    (!Number.isInteger(input.oversLimit) || input.oversLimit <= 0)
+  ) {
+    throw new ServiceError(
+      'Overs limit must be a positive whole number.',
+      'validation',
+    )
+  }
+  if (input.tournamentId) {
+    const tournament = store
+      .get()
+      .tournaments.find((t) => t.id === input.tournamentId)
+    if (!tournament) {
+      throw new ServiceError('Tournament not found.', 'not-found')
+    }
+  }
+  if (input.scorerUserId) {
+    const scorer = store.get().users.find((u) => u.id === input.scorerUserId)
+    if (!scorer) {
+      throw new ServiceError('Scorer not found.', 'not-found')
+    }
+  }
+}
+
+function matchLabel(match: Match): string {
+  return `${teamName(match.teamAId)} v ${teamName(match.teamBId)}`
+}
+
+function notifyScorerAssigned(match: Match, scorerUserId: Id): void {
+  const scorer = store.get().users.find((user) => user.id === scorerUserId)
+  if (!scorer) return
+  pushNotification({
+    type: 'scorer-assigned',
+    title: 'Scorer assigned',
+    body: `${scorer.name} was assigned to ${matchLabel(match)}.`,
+    entityType: 'match',
+    entityId: match.id,
+    actorUserId: currentActorId(),
+    createdAt: nowIso(),
+  })
+  logActivity({
+    actorUserId: currentActorId(),
+    action: 'scorer.assigned',
+    entityType: 'scorer',
+    entityId: scorerUserId,
+    entityLabel: `${scorer.name} — ${matchLabel(match)}`,
+    createdAt: nowIso(),
+  })
+}
+
 function createMatches(): MatchesApi {
   return {
-    async list() {
-      return simulate(() =>
-        store
+    async list(options) {
+      return simulate(() => {
+        const includeArchived = options?.includeArchived === true
+        return store
           .get()
-          .matches.slice()
+          .matches.filter((match) => includeArchived || !match.isArchived)
+          .slice()
           .sort(
             (a, b) =>
               statusRank(a.status) - statusRank(b.status) ||
               a.startsAt.localeCompare(b.startsAt),
           )
-          .map(toSummary),
-      )
+          .map(toSummary)
+      })
     },
     async get(matchId) {
       return simulate(() => {
@@ -410,17 +615,226 @@ function createMatches(): MatchesApi {
         return toDetail(match)
       })
     },
+    async create(input) {
+      return simulate(() => {
+        validateMatchShape(input)
+        const data = store.get()
+        const match: Match = {
+          id: nextId('match'),
+          orgId: data.organization.id,
+          tournamentId: input.tournamentId || undefined,
+          teamAId: input.teamAId,
+          teamBId: input.teamBId,
+          venue: requireText(input.venue, 'Venue'),
+          city: input.city?.trim() || undefined,
+          startsAt: new Date(input.startsAt).toISOString(),
+          status: 'upcoming',
+          format: input.format,
+          oversLimit: input.oversLimit,
+          scorerUserId: input.scorerUserId || undefined,
+          createdAt: nowIso(),
+        }
+        data.matches.push(match)
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.created',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: matchLabel(match),
+          createdAt: match.createdAt,
+        })
+        if (match.scorerUserId) notifyScorerAssigned(match, match.scorerUserId)
+        store.save()
+        return match
+      })
+    },
+    async update(matchId, patch) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        const merged: Match = { ...match, ...stripUndefined(patch) }
+        validateMatchShape(merged)
+        const scorerChanged =
+          (patch.scorerUserId ?? undefined) !==
+          (match.scorerUserId ?? undefined)
+        Object.assign(match, stripUndefined(patch))
+        match.startsAt = new Date(match.startsAt).toISOString()
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.updated',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: matchLabel(match),
+          createdAt: nowIso(),
+        })
+        if (scorerChanged && match.scorerUserId) {
+          notifyScorerAssigned(match, match.scorerUserId)
+        }
+        store.save()
+        return { ...match }
+      })
+    },
+    async start(matchId) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (match.status !== 'upcoming') {
+          throw new ServiceError(
+            `Only upcoming matches can be started — this match is ${match.status}.`,
+            'validation',
+          )
+        }
+        const data = store.get()
+        match.status = 'live'
+        // Ensure both innings exist so scoring can begin immediately. The
+        // side selected first defaults to team A when no toss is recorded.
+        const existing = data.innings.filter((i) => i.matchId === match.id)
+        if (existing.length === 0) {
+          data.innings.push(
+            {
+              id: `${match.id}-innings-1`,
+              matchId: match.id,
+              teamId: match.teamAId,
+              battingOrder: 1,
+              createdAt: nowIso(),
+            },
+            {
+              id: `${match.id}-innings-2`,
+              matchId: match.id,
+              teamId: match.teamBId,
+              battingOrder: 2,
+              createdAt: nowIso(),
+            },
+          )
+        }
+        const startEvent: MatchEvent = {
+          id: nextId('me'),
+          matchId: match.id,
+          type: 'match-start',
+          message: `${matchLabel(match)} started.`,
+          createdAt: nowIso(),
+          createdByUserId: currentActorId(),
+        }
+        data.matchEvents.push(startEvent)
+        pushNotification({
+          type: 'match-started',
+          title: 'Match started',
+          body: `${matchLabel(match)} is now live at ${match.venue}.`,
+          entityType: 'match',
+          entityId: match.id,
+          actorUserId: currentActorId(),
+          createdAt: startEvent.createdAt,
+        })
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'match.started',
+          entityType: 'match',
+          entityId: match.id,
+          entityLabel: matchLabel(match),
+          createdAt: startEvent.createdAt,
+        })
+        store.save()
+        return { ...match }
+      })
+    },
+    async archive(matchId) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (!match.isArchived) {
+          match.isArchived = true
+          match.archivedAt = nowIso()
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'match.archived',
+            entityType: 'match',
+            entityId: match.id,
+            entityLabel: matchLabel(match),
+            createdAt: match.archivedAt,
+          })
+          store.save()
+        }
+        return { ...match }
+      })
+    },
+    async restore(matchId) {
+      return simulate(() => {
+        const match = requireMatch(matchId)
+        if (match.isArchived) {
+          match.isArchived = false
+          match.archivedAt = undefined
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'match.restored',
+            entityType: 'match',
+            entityId: match.id,
+            entityLabel: matchLabel(match),
+            createdAt: nowIso(),
+          })
+          store.save()
+        }
+        return { ...match }
+      })
+    },
   }
+}
+
+function requireMatch(matchId: Id): Match {
+  const match = store.get().matches.find((m) => m.id === matchId)
+  if (!match) throw new ServiceError(`Match not found: ${matchId}`, 'not-found')
+  return match
+}
+
+/** Drops undefined values so a patch never wipes an existing field. */
+function stripUndefined<T extends object>(patch: T): Partial<T> {
+  const result: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) result[key] = value
+  }
+  return result as Partial<T>
 }
 
 // ---------------------------------------------------------------------------
 // Teams & players
 // ---------------------------------------------------------------------------
 
+function validateTeamShape(
+  input: Pick<TeamInput, 'name' | 'shortName' | 'color'>,
+  existingId?: Id,
+): void {
+  const name = requireText(input.name, 'Team name')
+  const shortName = requireText(input.shortName, 'Short name').toUpperCase()
+  if (shortName.length > 4) {
+    throw new ServiceError(
+      'Short name must be 4 characters or fewer.',
+      'validation',
+    )
+  }
+  if (!/^#[0-9a-fA-F]{6}$/.test(input.color?.trim() ?? '')) {
+    throw new ServiceError('Choose a valid team colour.', 'validation')
+  }
+  const duplicate = store
+    .get()
+    .teams.some(
+      (team) =>
+        team.id !== existingId &&
+        team.name.trim().toLowerCase() === name.toLowerCase(),
+    )
+  if (duplicate) {
+    throw new ServiceError(
+      'A team with this name already exists.',
+      'validation',
+    )
+  }
+}
+
 function createTeams(): TeamsApi {
   return {
-    async list() {
-      return simulate(() => store.get().teams.slice())
+    async list(options) {
+      return simulate(() => {
+        const includeArchived = options?.includeArchived === true
+        return store
+          .get()
+          .teams.filter((team) => includeArchived || !team.isArchived)
+          .slice()
+      })
     },
     async get(teamId) {
       return simulate(() => {
@@ -429,13 +843,116 @@ function createTeams(): TeamsApi {
         return detail
       })
     },
+    async create(input) {
+      return simulate(() => {
+        validateTeamShape(input)
+        const data = store.get()
+        const team: Team = {
+          id: nextId('team'),
+          orgId: data.organization.id,
+          name: requireText(input.name, 'Team name'),
+          shortName: requireText(input.shortName, 'Short name').toUpperCase(),
+          color: input.color.trim(),
+          homeVenue: input.homeVenue?.trim() || undefined,
+          photoUrl: input.photoUrl || undefined,
+          createdAt: nowIso(),
+        }
+        data.teams.push(team)
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'team.created',
+          entityType: 'team',
+          entityId: team.id,
+          entityLabel: team.name,
+          createdAt: team.createdAt,
+        })
+        store.save()
+        return { ...team }
+      })
+    },
+    async update(teamId, patch) {
+      return simulate(() => {
+        const team = requireTeam(teamId)
+        const merged = { ...team, ...stripUndefined(patch) }
+        validateTeamShape(merged, teamId)
+        Object.assign(team, stripUndefined(patch))
+        team.name = requireText(team.name, 'Team name')
+        team.shortName = team.shortName.toUpperCase()
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'team.updated',
+          entityType: 'team',
+          entityId: team.id,
+          entityLabel: team.name,
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...team }
+      })
+    },
+    async archive(teamId) {
+      return simulate(() => {
+        const team = requireTeam(teamId)
+        if (!team.isArchived) {
+          team.isArchived = true
+          team.archivedAt = nowIso()
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'team.archived',
+            entityType: 'team',
+            entityId: team.id,
+            entityLabel: team.name,
+            createdAt: team.archivedAt,
+          })
+          store.save()
+        }
+        return { ...team }
+      })
+    },
+    async restore(teamId) {
+      return simulate(() => {
+        const team = requireTeam(teamId)
+        if (team.isArchived) {
+          team.isArchived = false
+          team.archivedAt = undefined
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'team.restored',
+            entityType: 'team',
+            entityId: team.id,
+            entityLabel: team.name,
+            createdAt: nowIso(),
+          })
+          store.save()
+        }
+        return { ...team }
+      })
+    },
+  }
+}
+
+function validatePlayerShape(
+  input: Pick<PlayerInput, 'name' | 'role' | 'email'>,
+): void {
+  requireText(input.name, 'Player name')
+  if (!(PLAYER_ROLES as string[]).includes(input.role)) {
+    throw new ServiceError('Unknown player role.', 'validation')
+  }
+  if (input.email?.trim() && !input.email.includes('@')) {
+    throw new ServiceError('Enter a valid email address.', 'validation')
   }
 }
 
 function createPlayers(): PlayersApi {
   return {
-    async list() {
-      return simulate(() => store.get().players.slice())
+    async list(options) {
+      return simulate(() => {
+        const includeArchived = options?.includeArchived === true
+        return store
+          .get()
+          .players.filter((player) => includeArchived || !player.isArchived)
+          .slice()
+      })
     },
     async get(playerId) {
       return simulate(() => {
@@ -459,7 +976,104 @@ function createPlayers(): PlayersApi {
     async listByTeam(teamId) {
       return simulate(() => playersByTeam(teamId))
     },
+    async create(input) {
+      return simulate(() => {
+        validatePlayerShape(input)
+        const data = store.get()
+        const player: Player = {
+          id: nextId('player'),
+          orgId: data.organization.id,
+          name: requireText(input.name, 'Player name'),
+          role: input.role,
+          battingStyle: input.battingStyle || undefined,
+          bowlingStyle: input.bowlingStyle?.trim() || undefined,
+          isMinor: input.isMinor === true,
+          // Minors always carry a private profile in the demo.
+          profilePrivate:
+            input.isMinor === true ? true : input.profilePrivate === true,
+          email: input.email?.trim() || undefined,
+          phone: input.phone?.trim() || undefined,
+          photoUrl: input.photoUrl || undefined,
+          createdAt: nowIso(),
+        }
+        data.players.push(player)
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'player.created',
+          entityType: 'player',
+          entityId: player.id,
+          entityLabel: player.name,
+          createdAt: player.createdAt,
+        })
+        store.save()
+        return { ...player }
+      })
+    },
+    async update(playerId, patch) {
+      return simulate(() => {
+        const player = requirePlayer(playerId)
+        const merged = { ...player, ...stripUndefined(patch) }
+        validatePlayerShape(merged)
+        Object.assign(player, stripUndefined(patch))
+        if (player.isMinor) player.profilePrivate = true
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'player.updated',
+          entityType: 'player',
+          entityId: player.id,
+          entityLabel: player.name,
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...player }
+      })
+    },
+    async archive(playerId) {
+      return simulate(() => {
+        const player = requirePlayer(playerId)
+        if (!player.isArchived) {
+          player.isArchived = true
+          player.archivedAt = nowIso()
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'player.archived',
+            entityType: 'player',
+            entityId: player.id,
+            entityLabel: player.name,
+            createdAt: player.archivedAt,
+          })
+          store.save()
+        }
+        return { ...player }
+      })
+    },
+    async restore(playerId) {
+      return simulate(() => {
+        const player = requirePlayer(playerId)
+        if (player.isArchived) {
+          player.isArchived = false
+          player.archivedAt = undefined
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'player.restored',
+            entityType: 'player',
+            entityId: player.id,
+            entityLabel: player.name,
+            createdAt: nowIso(),
+          })
+          store.save()
+        }
+        return { ...player }
+      })
+    },
   }
+}
+
+function requirePlayer(playerId: Id): Player {
+  const player = store.get().players.find((p) => p.id === playerId)
+  if (!player)
+    throw new ServiceError(`Player not found: ${playerId}`, 'not-found')
+  return player
 }
 
 // ---------------------------------------------------------------------------
@@ -622,10 +1236,89 @@ function createScoring(): ScoringApi {
 // Tournaments
 // ---------------------------------------------------------------------------
 
+function validateTournamentShape(
+  input: Pick<
+    TournamentInput,
+    | 'name'
+    | 'format'
+    | 'teamIds'
+    | 'startDate'
+    | 'endDate'
+    | 'pointsPerWin'
+    | 'pointsPerTie'
+  >,
+  existingId?: Id,
+): void {
+  requireText(input.name, 'Tournament name')
+  if (!(MATCH_FORMATS as readonly string[]).includes(input.format)) {
+    throw new ServiceError('Unknown tournament format.', 'validation')
+  }
+  const uniqueTeams = [...new Set(input.teamIds ?? [])]
+  if (uniqueTeams.length < 2) {
+    throw new ServiceError(
+      'Select at least two teams for the tournament.',
+      'validation',
+    )
+  }
+  for (const teamId of uniqueTeams) requireTeam(teamId)
+  if (
+    !Number.isInteger(input.pointsPerWin) ||
+    input.pointsPerWin < 0 ||
+    !Number.isInteger(input.pointsPerTie) ||
+    input.pointsPerTie < 0
+  ) {
+    throw new ServiceError(
+      'Points per win and tie must be whole numbers of 0 or more.',
+      'validation',
+    )
+  }
+  const datePattern = /^\d{4}-\d{2}-\d{2}$/
+  if (input.startDate && !datePattern.test(input.startDate)) {
+    throw new ServiceError(
+      'Start date must be in YYYY-MM-DD format.',
+      'validation',
+    )
+  }
+  if (input.endDate && !datePattern.test(input.endDate)) {
+    throw new ServiceError(
+      'End date must be in YYYY-MM-DD format.',
+      'validation',
+    )
+  }
+  if (input.startDate && input.endDate && input.endDate < input.startDate) {
+    throw new ServiceError(
+      'End date cannot be before the start date.',
+      'validation',
+    )
+  }
+  const duplicate = store
+    .get()
+    .tournaments.some(
+      (tournament) =>
+        tournament.id !== existingId &&
+        tournament.name.trim().toLowerCase() ===
+          input.name.trim().toLowerCase(),
+    )
+  if (duplicate) {
+    throw new ServiceError(
+      'A tournament with this name already exists.',
+      'validation',
+    )
+  }
+}
+
 function createTournaments(): TournamentsApi {
   return {
-    async list() {
-      return simulate(() => store.get().tournaments.slice())
+    async list(options) {
+      return simulate(() => {
+        const includeArchived = options?.includeArchived === true
+        return store
+          .get()
+          .tournaments.filter(
+            (tournament) => includeArchived || !tournament.isArchived,
+          )
+          .slice()
+      })
     },
     async get(tournamentId) {
       return simulate(() => {
@@ -645,7 +1338,110 @@ function createTournaments(): TournamentsApi {
         return detail
       })
     },
+    async create(input) {
+      return simulate(() => {
+        validateTournamentShape(input)
+        const data = store.get()
+        const tournament = {
+          id: nextId('tournament'),
+          orgId: data.organization.id,
+          name: requireText(input.name, 'Tournament name'),
+          format: input.format,
+          teamIds: [...new Set(input.teamIds)],
+          venue: input.venue?.trim() || undefined,
+          startDate: input.startDate || undefined,
+          endDate: input.endDate || undefined,
+          pointsPerWin: input.pointsPerWin,
+          pointsPerTie: input.pointsPerTie,
+          createdAt: nowIso(),
+        }
+        data.tournaments.push(tournament)
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'tournament.created',
+          entityType: 'tournament',
+          entityId: tournament.id,
+          entityLabel: tournament.name,
+          createdAt: tournament.createdAt,
+        })
+        store.save()
+        return { ...tournament }
+      })
+    },
+    async update(tournamentId, patch) {
+      return simulate(() => {
+        const data = store.get()
+        const tournament = data.tournaments.find((t) => t.id === tournamentId)
+        if (!tournament) {
+          throw new ServiceError(
+            `Tournament not found: ${tournamentId}`,
+            'not-found',
+          )
+        }
+        const merged = { ...tournament, ...stripUndefined(patch) }
+        validateTournamentShape(merged, tournamentId)
+        Object.assign(tournament, stripUndefined(patch))
+        if (tournament.teamIds)
+          tournament.teamIds = [...new Set(tournament.teamIds)]
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'tournament.updated',
+          entityType: 'tournament',
+          entityId: tournament.id,
+          entityLabel: tournament.name,
+          createdAt: nowIso(),
+        })
+        store.save()
+        return { ...tournament }
+      })
+    },
+    async archive(tournamentId) {
+      return simulate(() => {
+        const tournament = requireTournament(tournamentId)
+        if (!tournament.isArchived) {
+          tournament.isArchived = true
+          tournament.archivedAt = nowIso()
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'tournament.archived',
+            entityType: 'tournament',
+            entityId: tournament.id,
+            entityLabel: tournament.name,
+            createdAt: tournament.archivedAt,
+          })
+          store.save()
+        }
+        return { ...tournament }
+      })
+    },
+    async restore(tournamentId) {
+      return simulate(() => {
+        const tournament = requireTournament(tournamentId)
+        if (tournament.isArchived) {
+          tournament.isArchived = false
+          tournament.archivedAt = undefined
+          logActivity({
+            actorUserId: currentActorId(),
+            action: 'tournament.restored',
+            entityType: 'tournament',
+            entityId: tournament.id,
+            entityLabel: tournament.name,
+            createdAt: nowIso(),
+          })
+          store.save()
+        }
+        return { ...tournament }
+      })
+    },
   }
+}
+
+function requireTournament(tournamentId: Id) {
+  const tournament = store.get().tournaments.find((t) => t.id === tournamentId)
+  if (!tournament) {
+    throw new ServiceError(`Tournament not found: ${tournamentId}`, 'not-found')
+  }
+  return tournament
 }
 
 // ---------------------------------------------------------------------------
@@ -654,6 +1450,18 @@ function createTournaments(): TournamentsApi {
 
 function currentSettings(): AppSettings {
   return { devControls: devControls.get() }
+}
+
+function readPreferences(): UserPreferences {
+  const stored = readJson<Partial<UserPreferences> | null>(
+    PREFERENCES_KEY,
+    null,
+  )
+  const timezone =
+    stored?.timezone && isValidTimeZone(stored.timezone)
+      ? stored.timezone
+      : DEFAULT_TIMEZONE
+  return { timezone }
 }
 
 function createSettings(): SettingsApi {
@@ -671,7 +1479,246 @@ function createSettings(): SettingsApi {
       return simulate(() => {
         store.reset()
         removeKey(SESSION_KEY)
+        removeKey(PREFERENCES_KEY)
         devControls.reset()
+      })
+    },
+    // Preferences are UI-level settings read on every boot; they skip the
+    // simulated latency so date rendering never flashes the wrong timezone.
+    async getPreferences() {
+      return readPreferences()
+    },
+    async setPreferences(patch) {
+      const current = readPreferences()
+      const next: UserPreferences = { ...current, ...stripUndefined(patch) }
+      if (!isValidTimeZone(next.timezone)) {
+        throw new ServiceError(
+          `Unknown timezone: ${next.timezone}`,
+          'validation',
+        )
+      }
+      writeJson(PREFERENCES_KEY, next)
+      return next
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+function byNewestFirst<T extends { createdAt: string }>(a: T, b: T): number {
+  return b.createdAt.localeCompare(a.createdAt)
+}
+
+function createNotifications(): NotificationsApi {
+  return {
+    async list() {
+      return simulate(() =>
+        store.get().notifications.slice().sort(byNewestFirst),
+      )
+    },
+    async markRead(notificationId) {
+      return simulate(() => {
+        const data = store.get()
+        const notification = data.notifications.find(
+          (entry) => entry.id === notificationId,
+        )
+        if (!notification) {
+          throw new ServiceError(
+            `Notification not found: ${notificationId}`,
+            'not-found',
+          )
+        }
+        notification.readAt = notification.readAt ?? nowIso()
+        store.save()
+        return data.notifications.slice().sort(byNewestFirst)
+      })
+    },
+    async markAllRead() {
+      return simulate(() => {
+        const data = store.get()
+        const stamp = nowIso()
+        for (const notification of data.notifications) {
+          notification.readAt = notification.readAt ?? stamp
+        }
+        store.save()
+        return data.notifications.slice().sort(byNewestFirst)
+      })
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Squad claims
+// ---------------------------------------------------------------------------
+
+function createClaims(): ClaimsApi {
+  return {
+    async list(filter) {
+      return simulate(() => {
+        const data = store.get()
+        const playerName = (playerId: Id): string =>
+          data.players.find((player) => player.id === playerId)?.name ??
+          'Unknown player'
+        const teamName = (teamId: Id): string =>
+          data.teams.find((team) => team.id === teamId)?.name ?? 'Unknown team'
+        return data.squadClaims
+          .filter((claim) => !filter?.status || claim.status === filter.status)
+          .slice()
+          .sort(byNewestFirst)
+          .map((claim) => ({
+            ...claim,
+            playerName: playerName(claim.playerId),
+            teamName: teamName(claim.teamId),
+          }))
+      })
+    },
+    async create(input) {
+      return simulate(() => {
+        const data = store.get()
+        const player = requirePlayer(input.playerId)
+        const team = requireTeam(input.teamId)
+        if (team.isArchived) {
+          throw new ServiceError(
+            'That team is archived — restore it before accepting claims.',
+            'validation',
+          )
+        }
+        const alreadyInSquad = data.teamPlayers.some(
+          (tp) => tp.teamId === team.id && tp.playerId === player.id,
+        )
+        if (alreadyInSquad) {
+          throw new ServiceError(
+            `${player.name} is already registered with ${team.name}.`,
+            'validation',
+          )
+        }
+        const pending = data.squadClaims.some(
+          (claim) =>
+            claim.playerId === player.id &&
+            claim.teamId === team.id &&
+            claim.status === 'pending',
+        )
+        if (pending) {
+          throw new ServiceError(
+            'A claim for this player and team is already pending.',
+            'validation',
+          )
+        }
+        const claim: SquadClaim = {
+          id: nextId('claim'),
+          orgId: data.organization.id,
+          playerId: player.id,
+          teamId: team.id,
+          status: 'pending',
+          message: input.message?.trim() || undefined,
+          createdAt: nowIso(),
+        }
+        data.squadClaims.push(claim)
+        pushNotification({
+          type: 'claim-requested',
+          title: 'Claim requested',
+          body: `${player.name} requested to join ${team.name}. Review the claim to approve or decline.`,
+          entityType: 'claim',
+          entityId: claim.id,
+          actorUserId: currentActorId(),
+          createdAt: claim.createdAt,
+        })
+        logActivity({
+          actorUserId: currentActorId(),
+          action: 'claim.requested',
+          entityType: 'claim',
+          entityId: claim.id,
+          entityLabel: `${player.name} → ${team.name}`,
+          createdAt: claim.createdAt,
+        })
+        store.save()
+        return { ...claim }
+      })
+    },
+    async decide(claimId, decision, note) {
+      return simulate(() => {
+        const data = store.get()
+        const claim = data.squadClaims.find((entry) => entry.id === claimId)
+        if (!claim) {
+          throw new ServiceError(`Claim not found: ${claimId}`, 'not-found')
+        }
+        if (claim.status !== 'pending') {
+          throw new ServiceError(
+            'This claim has already been decided.',
+            'validation',
+          )
+        }
+        const player = requirePlayer(claim.playerId)
+        const team = requireTeam(claim.teamId)
+
+        if (decision === 'approved') {
+          const squadRows = data.teamPlayers.filter(
+            (tp) => tp.teamId === team.id,
+          )
+          const nextNumber =
+            squadRows.reduce(
+              (max, tp) => Math.max(max, tp.squadNumber ?? 0),
+              0,
+            ) + 1
+          data.teamPlayers.push({
+            id: nextId('tp'),
+            teamId: team.id,
+            playerId: player.id,
+            isCaptain: false,
+            isKeeper: false,
+            isGuest: false,
+            squadNumber: nextNumber,
+            joinedAt: nowIso(),
+          })
+        }
+
+        claim.status = decision
+        claim.decidedAt = nowIso()
+        claim.decidedByUserId = currentActorId()
+        claim.decisionNote = note?.trim() || undefined
+        logActivity({
+          actorUserId: claim.decidedByUserId,
+          action: decision === 'approved' ? 'claim.approved' : 'claim.declined',
+          entityType: 'claim',
+          entityId: claim.id,
+          entityLabel: `${player.name} → ${team.name}`,
+          createdAt: claim.decidedAt,
+        })
+        store.save()
+        return { ...claim }
+      })
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Activity log & users
+// ---------------------------------------------------------------------------
+
+function createActivity(): ActivityApi {
+  return {
+    async list() {
+      return simulate(() => store.get().activityLog.slice().sort(byNewestFirst))
+    },
+  }
+}
+
+function createUsers(): UsersApi {
+  return {
+    async list() {
+      return simulate(() => {
+        const data = store.get()
+        const roleOf = (userId: Id) =>
+          data.orgMembers.find((member) => member.userId === userId)?.role ??
+          ('viewer' as const)
+        return data.users.map((user): OrgUser => ({
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: roleOf(user.id),
+        }))
       })
     },
   }
@@ -690,5 +1737,9 @@ export function createDemoServices(): ServiceBundle {
     scoring: createScoring(),
     tournaments: createTournaments(),
     settings: createSettings(),
+    notifications: createNotifications(),
+    claims: createClaims(),
+    activity: createActivity(),
+    users: createUsers(),
   }
 }

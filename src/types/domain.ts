@@ -54,6 +54,11 @@ export interface Team {
   /** Accent color used for UI chips/avatars. */
   color: string
   homeVenue?: string
+  /** Uploaded team photo, stored as a data URL in the demo store. */
+  photoUrl?: string
+  /** Archives are hidden from lists by default; restore reverses it. */
+  isArchived?: boolean
+  archivedAt?: ISODate
   createdAt: ISODate
 }
 
@@ -71,6 +76,11 @@ export interface Player {
   profilePrivate: boolean
   email?: string
   phone?: string
+  /** Uploaded player photo, stored as a data URL in the demo store. */
+  photoUrl?: string
+  /** Archives are hidden from lists by default; restore reverses it. */
+  isArchived?: boolean
+  archivedAt?: ISODate
   createdAt: ISODate
 }
 
@@ -112,6 +122,9 @@ export interface Match {
   tossDecision?: 'bat' | 'bowl'
   /** Scorer assigned to the match; absent means "no scorer". */
   scorerUserId?: Id
+  /** Archives are hidden from lists by default; restore reverses it. */
+  isArchived?: boolean
+  archivedAt?: ISODate
   createdAt: ISODate
 }
 
@@ -204,6 +217,9 @@ export interface Tournament {
   endDate?: ISODate
   pointsPerWin: number
   pointsPerTie: number
+  /** Archives are hidden from lists by default; restore reverses it. */
+  isArchived?: boolean
+  archivedAt?: ISODate
   createdAt: ISODate
 }
 
@@ -217,4 +233,84 @@ export interface TournamentPoints {
   noResult: number
   points: number
   netRunRate: number
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+/**
+ * The four notification kinds surfaced by the bell. Everything else is a
+ * plain activity-log entry.
+ */
+export type NotificationType =
+  'match-started' | 'result-published' | 'claim-requested' | 'scorer-assigned'
+
+/** Entity a notification links to; drives the bell's navigation target. */
+export type NotificationEntity =
+  'match' | 'team' | 'player' | 'tournament' | 'claim'
+
+export interface Notification {
+  id: Id
+  orgId: Id
+  type: NotificationType
+  title: string
+  body: string
+  entityType: NotificationEntity
+  entityId?: Id
+  /** User whose action triggered the notification, when applicable. */
+  actorUserId?: Id
+  createdAt: ISODate
+  /** Null/absent means unread; the bell counts these. */
+  readAt?: ISODate
+}
+
+// ---------------------------------------------------------------------------
+// Squad claims
+// ---------------------------------------------------------------------------
+
+export type ClaimStatus = 'pending' | 'approved' | 'declined'
+
+/**
+ * A request by a player to join a squad they are not registered with.
+ * Admins approve or decline from the notification bell; approving creates a
+ * {@link TeamPlayer} registration.
+ */
+export interface SquadClaim {
+  id: Id
+  orgId: Id
+  playerId: Id
+  teamId: Id
+  status: ClaimStatus
+  message?: string
+  createdAt: ISODate
+  decidedAt?: ISODate
+  decidedByUserId?: Id
+  decisionNote?: string
+}
+
+// ---------------------------------------------------------------------------
+// Activity log
+// ---------------------------------------------------------------------------
+
+/**
+ * Every meaningful mutation is recorded here so the activity page can show
+ * actor, action, entity and time. Actions are dotted strings grouped by the
+ * entity they touch.
+ */
+export type ActivityEntityType =
+  'match' | 'team' | 'player' | 'tournament' | 'claim' | 'scorer' | 'settings'
+
+export interface ActivityLogEntry {
+  id: Id
+  orgId: Id
+  /** User who performed the action; absent for system-generated entries. */
+  actorUserId?: Id
+  /** Dotted action key, e.g. "team.created", "match.archived". */
+  action: string
+  entityType: ActivityEntityType
+  entityId?: Id
+  /** Denormalised label so the log stays readable after an entity changes. */
+  entityLabel?: string
+  createdAt: ISODate
 }

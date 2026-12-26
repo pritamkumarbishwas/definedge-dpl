@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
 
+import { RouteBoundary } from '@/app/route-error-boundary'
 import { Button } from '@/components/ui/button'
 import { ThemeToggle } from '@/components/layout/theme-toggle'
 import { useAuth } from '@/features/auth/auth-context'
@@ -130,7 +131,9 @@ export function AdminShell() {
         </nav>
 
         <main id="main-content" className="flex-1 p-5 md:p-7 xl:p-9">
-          <Outlet />
+          <RouteBoundary>
+            <Outlet />
+          </RouteBoundary>
         </main>
       </div>
     </div>

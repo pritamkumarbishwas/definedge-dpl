@@ -99,3 +99,67 @@ describe('Winter Cup standings', () => {
     expect(falcons).toMatchObject({ played: 0, points: 0 })
   })
 })
+
+describe('notifications, claims and activity seed', () => {
+  it('covers all four notification types', () => {
+    const types = new Set(seed.notifications.map((n) => n.type))
+    expect(types.has('match-started')).toBe(true)
+    expect(types.has('result-published')).toBe(true)
+    expect(types.has('claim-requested')).toBe(true)
+    expect(types.has('scorer-assigned')).toBe(true)
+  })
+
+  it('links notifications to real entities', () => {
+    const matchIds = new Set(seed.matches.map((m) => m.id))
+    const claimIds = new Set(seed.squadClaims.map((c) => c.id))
+    for (const notification of seed.notifications) {
+      if (notification.entityType === 'match') {
+        expect(matchIds.has(notification.entityId!)).toBe(true)
+      }
+      if (notification.entityType === 'claim') {
+        expect(claimIds.has(notification.entityId!)).toBe(true)
+      }
+    }
+  })
+
+  it('leaves recent notifications unread', () => {
+    const unread = seed.notifications.filter((n) => !n.readAt)
+    expect(unread.length).toBeGreaterThan(0)
+    // The pending claim always has an unread bell entry.
+    const pending = seed.squadClaims.find((c) => c.status === 'pending')
+    expect(pending).toBeTruthy()
+    expect(
+      seed.notifications.some(
+        (n) =>
+          n.type === 'claim-requested' &&
+          n.entityId === pending!.id &&
+          !n.readAt,
+      ),
+    ).toBe(true)
+  })
+
+  it('seeds one pending and one declined squad claim', () => {
+    const pending = seed.squadClaims.filter((c) => c.status === 'pending')
+    const declined = seed.squadClaims.filter((c) => c.status === 'declined')
+    expect(pending).toHaveLength(1)
+    expect(declined).toHaveLength(1)
+    const playerIds = new Set(seed.players.map((p) => p.id))
+    const teamIds = new Set(seed.teams.map((t) => t.id))
+    for (const claim of seed.squadClaims) {
+      expect(playerIds.has(claim.playerId)).toBe(true)
+      expect(teamIds.has(claim.teamId)).toBe(true)
+    }
+  })
+
+  it('records activity entries with valid actors and entities', () => {
+    expect(seed.activityLog.length).toBeGreaterThan(10)
+    const userIds = new Set(seed.users.map((u) => u.id))
+    for (const entry of seed.activityLog) {
+      if (entry.actorUserId) {
+        expect(userIds.has(entry.actorUserId)).toBe(true)
+      }
+      expect(entry.action).toBeTruthy()
+      expect(entry.createdAt).toBeTruthy()
+    }
+  })
+})

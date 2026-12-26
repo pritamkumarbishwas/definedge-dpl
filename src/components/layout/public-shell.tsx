@@ -1,6 +1,7 @@
 import { Swords } from 'lucide-react'
 import { Link, NavLink, Outlet } from 'react-router'
 
+import { RouteBoundary } from '@/app/route-error-boundary'
 import { ThemeToggle } from '@/components/layout/theme-toggle'
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -104,7 +105,9 @@ export function PublicShell() {
         id="main-content"
         className="mx-auto w-full max-w-[1100px] flex-1 px-4 py-8 sm:px-6"
       >
-        <Outlet />
+        <RouteBoundary>
+          <Outlet />
+        </RouteBoundary>
       </main>
 
       <footer className="border-t border-border bg-surface">

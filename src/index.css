@@ -66,6 +66,11 @@
   --extras: #fff3d6;
   --extras-foreground: #6b4a00;
 
+  /* Charts (spec values — mirrored by src/components/charts/chart-colors.ts) */
+  --chart-primary: #0f6b4b;
+  --chart-secondary: #14201b;
+  --chart-wicket: #b3261e;
+
   /* States */
   --disabled: #e2e7e3;
   --disabled-foreground: #5b655f;
@@ -109,6 +114,12 @@
   --extras: #3a2e0f;
   --extras-foreground: #f3d58a;
 
+  /* Charts — lightened variants so every series stays visible on dark
+     surfaces; the light-mode values are the spec colours. */
+  --chart-primary: #3fae82;
+  --chart-secondary: #9db3a8;
+  --chart-wicket: #f87171;
+
   /* States */
   --disabled: #232e28;
   --disabled-foreground: #8b9b93;
@@ -145,6 +156,9 @@
   --color-danger-foreground: var(--danger-foreground);
   --color-extras: var(--extras);
   --color-extras-foreground: var(--extras-foreground);
+  --color-chart-primary: var(--chart-primary);
+  --color-chart-secondary: var(--chart-secondary);
+  --color-chart-wicket: var(--chart-wicket);
   --color-disabled: var(--disabled);
   --color-disabled-foreground: var(--disabled-foreground);
   --color-skeleton: var(--skeleton);
@@ -193,5 +207,57 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Print stylesheet — scorecards and fixtures print cleanly on paper.
+   App chrome (sidebar, headers, nav, toasts, buttons) is removed and the
+   page renders black-on-white. Trigger with the "Print" action on a page.
+--------------------------------------------------------------------------- */
+@media print {
+  :root {
+    --background: #ffffff;
+    --surface: #ffffff;
+    --border: #999999;
+    --divider: #cccccc;
+    --foreground: #000000;
+    --muted-foreground: #333333;
+  }
+
+  body {
+    background: #ffffff;
+  }
+
+  aside,
+  nav,
+  header,
+  footer,
+  button,
+  [data-no-print],
+  [data-toast-viewport] {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+  }
+
+  .rounded-card {
+    box-shadow: none;
+    break-inside: avoid;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  table {
+    break-inside: auto;
+  }
+
+  tr {
+    break-inside: avoid;
   }
 }
