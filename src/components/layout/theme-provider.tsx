@@ -55,6 +55,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [resolvedTheme])
 
   const setTheme = useCallback((next: Theme) => {
+    applyThemeClass(next === 'system' ? getSystemTheme() : next)
     setThemeState(next)
     window.localStorage.setItem(STORAGE_KEY, next)
   }, [])

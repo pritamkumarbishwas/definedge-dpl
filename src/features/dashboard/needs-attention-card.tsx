@@ -41,10 +41,12 @@ function AttentionRow({ item }: { item: AttentionItem }) {
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
-          <span className="truncate font-medium text-foreground">
+          <span className="min-w-0 truncate font-medium text-foreground">
             {item.title}
           </span>
-          <Badge variant="warning">{item.count}</Badge>
+          <Badge variant="warning" className="shrink-0">
+            {item.count}
+          </Badge>
         </span>
         <span className="mt-0.5 block text-caption text-muted">
           {item.description}
