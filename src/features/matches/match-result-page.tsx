@@ -32,6 +32,17 @@ const RESULT_TYPE_OPTIONS = [
   { value: 'no-result', label: 'No result' },
 ]
 
+const MARGIN_UNITS: Partial<Record<ResultType, string>> = {
+  'won-runs': 'runs',
+  'won-wickets': 'wickets',
+  'won-innings': 'innings',
+}
+
+function formatMargin(margin: number, resultType?: ResultType): string {
+  const unit = resultType ? MARGIN_UNITS[resultType] : undefined
+  return unit ? `${margin} ${unit}` : String(margin)
+}
+
 function ResultEditor({
   detail,
   onPublished,
@@ -41,11 +52,13 @@ function ResultEditor({
   onPublished: () => void
   onCancel: () => void
 }) {
-  const { match, teamA, teamB, players } = detail
+  const { match, result, teamA, teamB, players } = detail
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
-  const [resultText, setResultText] = useState(match.resultText ?? '')
+  const [resultText, setResultText] = useState(
+    match.resultText ?? result?.description ?? '',
+  )
   const [winner, setWinner] = useState(match.winnerTeamId ?? '')
   const [margin, setMargin] = useState(
     match.resultMargin == null ? '' : String(match.resultMargin),
@@ -266,7 +279,10 @@ export function MatchResultPage() {
                   <div className="flex flex-col">
                     <dt className="text-caption text-muted">Margin</dt>
                     <dd className="text-foreground">
-                      {detail.match.resultMargin}
+                      {formatMargin(
+                        detail.match.resultMargin,
+                        detail.match.resultType,
+                      )}
                     </dd>
                   </div>
                 ) : null}
@@ -308,7 +324,8 @@ export function MatchResultPage() {
                 Match result
               </h1>
               <p className="mt-1 text-body text-muted">
-                {detail.result?.description ??
+                {detail.match.resultText ??
+                  detail.result?.description ??
                   'Review the outcome, then publish it to followers.'}
               </p>
             </header>
