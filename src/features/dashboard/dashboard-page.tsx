@@ -1,6 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
+import { useMemo, type ReactNode } from 'react'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 
+import { useChartPalette } from '@/components/charts/chart-colors'
 import { Badge } from '@/components/ui/badge'
+import { Card, CardContent } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -87,6 +99,7 @@ export function DashboardPage() {
           <DashboardMatchSection
             title="Recent results"
             matches={results}
+            chart={<RecentResultsChart matches={results} />}
             emptyTitle="No recent results"
             emptyDescription="Completed match scores will appear here."
           />
@@ -100,12 +113,14 @@ function DashboardMatchSection({
   title,
   matches,
   liveBadge = false,
+  chart,
   emptyTitle,
   emptyDescription,
 }: {
   title: string
   matches: MatchSummary[]
   liveBadge?: boolean
+  chart?: ReactNode
   emptyTitle: string
   emptyDescription?: string
 }) {
@@ -127,6 +142,8 @@ function DashboardMatchSection({
         ) : null}
       </div>
 
+      {chart}
+
       {matches.length === 0 ? (
         <EmptyState title={emptyTitle} description={emptyDescription} />
       ) : (
@@ -137,6 +154,81 @@ function DashboardMatchSection({
         </div>
       )}
     </section>
+  )
+}
+
+/** Wins per team across the recent completed results. */
+function RecentResultsChart({ matches }: { matches: MatchSummary[] }) {
+  const palette = useChartPalette()
+
+  const rows = useMemo(() => {
+    const wins = new Map<string, number>()
+    for (const entry of matches) {
+      const winnerId = entry.result?.winnerTeamId
+      if (!winnerId) continue
+      const team = winnerId === entry.teamA.id ? entry.teamA : entry.teamB
+      wins.set(team.shortName, (wins.get(team.shortName) ?? 0) + 1)
+    }
+    return [...wins.entries()]
+      .map(([name, value]) => ({ name, value }))
+      .sort((a, b) => b.value - a.value)
+  }, [matches])
+
+  if (rows.length === 0) return null
+
+  return (
+    <Card>
+      <CardContent className="p-4">
+        <h3 className="mb-2 text-body font-semibold text-foreground">
+          Wins in recent results
+        </h3>
+        <div
+          className="h-48 w-full"
+          role="img"
+          aria-label="Bar chart of wins per team across recent completed matches."
+        >
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={rows}
+              layout="vertical"
+              margin={{ top: 4, right: 16, bottom: 0, left: 8 }}
+            >
+              <CartesianGrid stroke={palette.grid} horizontal={false} />
+              <XAxis
+                type="number"
+                allowDecimals={false}
+                tick={{ fill: palette.axis, fontSize: 11 }}
+                stroke={palette.grid}
+              />
+              <YAxis
+                type="category"
+                dataKey="name"
+                width={44}
+                tick={{ fill: palette.axis, fontSize: 11 }}
+                stroke={palette.grid}
+              />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: palette.surface,
+                  border: `1px solid ${palette.border}`,
+                  borderRadius: 8,
+                  color: palette.foreground,
+                  fontSize: 12,
+                }}
+                cursor={{ fill: palette.grid, opacity: 0.4 }}
+              />
+              <Bar
+                dataKey="value"
+                name="Wins"
+                fill={palette.primary}
+                radius={[0, 2, 2, 0]}
+                maxBarSize={20}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 

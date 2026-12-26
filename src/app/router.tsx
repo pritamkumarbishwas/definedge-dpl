@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router'
 import { AdminShell } from '@/components/layout/admin-shell'
 import { AuthShell } from '@/components/layout/auth-shell'
 import { PublicShell } from '@/components/layout/public-shell'
+import { ActivityPage } from '@/features/activity/activity-page'
 import { ForgotPasswordPage } from '@/features/auth/forgot-password-page'
 import { LoginPage } from '@/features/auth/login-page'
 import { NoAccessPage } from '@/features/auth/no-access-page'
@@ -66,6 +67,7 @@ export function AppRouter() {
             path="tournaments/:tournamentId"
             element={<TournamentDetailPage />}
           />
+          <Route path="activity" element={<ActivityPage />} />
         </Route>
 
         {/* Defaults */}

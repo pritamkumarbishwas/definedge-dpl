@@ -60,10 +60,14 @@ export function TableRow({
 
 export function TableHead({
   className,
+  scope = 'col',
   ...props
-}: HTMLAttributes<HTMLTableCellElement>) {
+}: HTMLAttributes<HTMLTableCellElement> & {
+  scope?: 'col' | 'row' | 'colgroup' | 'rowgroup' | undefined
+}) {
   return (
     <th
+      scope={scope}
       className={cn(
         'h-11 px-4 text-left align-middle text-caption font-semibold',
         className,

@@ -1,16 +1,21 @@
 import {
+  Activity,
   Home,
   LogOut,
+  Search,
   Settings,
   Swords,
   Trophy,
   UserRound,
   Users,
 } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router'
 
 import { RouteBoundary } from '@/app/route-error-boundary'
 import { Button } from '@/components/ui/button'
+import { CommandPalette } from '@/components/layout/command-palette'
+import { NotificationBell } from '@/components/layout/notification-bell'
 import { ThemeToggle } from '@/components/layout/theme-toggle'
 import { useAuth } from '@/features/auth/auth-context'
 import { cn } from '@/lib/utils'
@@ -21,6 +26,7 @@ const navItems = [
   { to: '/app/teams', label: 'Teams', icon: Users },
   { to: '/app/players', label: 'Players', icon: UserRound },
   { to: '/app/tournaments', label: 'Tournaments', icon: Trophy },
+  { to: '/app/activity', label: 'Activity', icon: Activity },
   { to: '/app/settings', label: 'Settings', icon: Settings },
 ]
 
@@ -39,6 +45,18 @@ function Brand({ className }: { className?: string }) {
 
 export function AdminShell() {
   const { session, signOut } = useAuth()
+  const [paletteOpen, setPaletteOpen] = useState(false)
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen((prev) => !prev)
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [])
 
   return (
     <div className="flex min-h-svh bg-background">
@@ -83,7 +101,28 @@ export function AdminShell() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-10 flex h-16 items-center gap-3 border-b border-border bg-surface px-5 md:px-7">
           <Brand className="text-foreground min-[800px]:hidden" />
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+              className="hidden items-center gap-2 rounded-control border border-border bg-background px-3 py-1.5 text-caption text-muted transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
+            >
+              <Search className="size-4" aria-hidden="true" />
+              <span>Search…</span>
+              <kbd className="ml-1 rounded border border-border px-1.5 py-0.5 text-[10px] font-medium">
+                Ctrl K
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+              className="inline-flex size-9 items-center justify-center rounded-control text-muted transition-colors hover:bg-divider hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:hidden"
+            >
+              <Search className="size-5" aria-hidden="true" />
+            </button>
+            <NotificationBell />
             {session ? (
               <div className="flex items-center gap-2">
                 <span className="hidden text-caption text-muted sm:inline">
@@ -136,6 +175,8 @@ export function AdminShell() {
           </RouteBoundary>
         </main>
       </div>
+
+      <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
   )
 }

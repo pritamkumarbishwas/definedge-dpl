@@ -118,7 +118,7 @@ export function ScoringPanel({
   return (
     <Card>
       <CardContent className="flex flex-col gap-5 p-5">
-        <div className="flex flex-col gap-1">
+        <div aria-live="polite" className="flex flex-col gap-1">
           <h2 className="text-section-title font-semibold text-foreground">
             Live scoring
           </h2>

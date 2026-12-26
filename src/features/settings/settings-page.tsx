@@ -21,11 +21,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { SegmentedTabs } from '@/components/ui/segmented-tabs'
+import { Select } from '@/components/ui/select'
 import { useToast } from '@/components/ui/toast'
 import { useAuth } from '@/features/auth/auth-context'
+import { DATE_FORMAT_LABEL } from '@/lib/date'
 import { getServices } from '@/services'
 import type { OrgRole } from '@/types/domain'
 
+import { useAppSettings } from './settings-context'
 import { DeveloperControls } from './developer-controls'
 
 const ROLE_BADGE: Record<
@@ -42,6 +45,16 @@ const THEME_TABS = [
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
   { value: 'system', label: 'System' },
+]
+
+const TIMEZONE_OPTIONS = [
+  { value: 'Asia/Kolkata', label: 'India — Asia/Kolkata' },
+  { value: 'Asia/Dubai', label: 'UAE — Asia/Dubai' },
+  { value: 'Asia/Singapore', label: 'Singapore — Asia/Singapore' },
+  { value: 'Europe/London', label: 'UK — Europe/London' },
+  { value: 'UTC', label: 'UTC' },
+  { value: 'America/New_York', label: 'US East — America/New_York' },
+  { value: 'Australia/Sydney', label: 'Australia — Australia/Sydney' },
 ]
 
 export function SettingsPage() {
@@ -75,6 +88,27 @@ export function SettingsPage() {
 
   const user = session?.user
   const role = session?.role
+  const { preferences } = useAppSettings()
+
+  const timezoneMutation = useMutation({
+    mutationFn: (timeZone: string) =>
+      getServices().settings.setPreferences({ timezone: timeZone }),
+    onSuccess: (saved) => {
+      toast({
+        title: 'Timezone updated',
+        description: `Dates now render in ${saved.timezone}.`,
+        variant: 'success',
+      })
+    },
+    onError: (error) => {
+      toast({
+        title: 'Could not update timezone',
+        description:
+          error instanceof Error ? error.message : 'Please try again.',
+        variant: 'danger',
+      })
+    },
+  })
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
@@ -131,6 +165,27 @@ export function SettingsPage() {
           />
           <p className="text-caption text-muted">
             Currently using the {resolvedTheme} theme.
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Region &amp; dates</CardTitle>
+          <CardDescription>
+            Dates render as {DATE_FORMAT_LABEL} in the timezone you pick.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex max-w-sm flex-col items-start gap-3">
+          <Select
+            label="Timezone"
+            value={preferences.timezone}
+            onValueChange={(value) => timezoneMutation.mutate(value)}
+            options={TIMEZONE_OPTIONS}
+            disabled={timezoneMutation.isPending}
+          />
+          <p className="text-caption text-muted">
+            Currently rendering in {preferences.timezone}.
           </p>
         </CardContent>
       </Card>

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, CalendarDays, MapPin, Trophy } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { useState } from 'react'
@@ -8,40 +8,22 @@ import { buttonVariants } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
+import { Menu } from '@/components/ui/menu'
 import { SegmentedTabs } from '@/components/ui/segmented-tabs'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useToast } from '@/components/ui/toast'
+import { StatusBadge } from '@/features/public/match-card'
 import { TeamAvatar } from '@/features/teams/team-avatar'
+import { useTimeZone } from '@/features/settings/settings-context'
+import { formatMatchStart } from '@/lib/date'
 import { cn } from '@/lib/utils'
 import { getServices } from '@/services'
-import type { MatchEventType, MatchStatus } from '@/types/domain'
+import type { MatchEventType } from '@/types/domain'
 
 import { InningsScorecard } from './innings-scorecard'
+import { MatchCharts } from './match-charts'
+import { MatchFormDialog } from './match-form-dialog'
 import { ScoringPanel } from './scoring-panel'
-
-function formatMatchDate(iso: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(iso))
-}
-
-function MatchStatusBadge({ status }: { status: MatchStatus }) {
-  switch (status) {
-    case 'live':
-      return <Badge variant="live">LIVE</Badge>
-    case 'upcoming':
-      return <Badge variant="info">Upcoming</Badge>
-    case 'completed':
-      return <Badge variant="success">Final</Badge>
-    case 'no-result':
-      return <Badge variant="neutral">No result</Badge>
-    case 'abandoned':
-      return <Badge variant="neutral">Abandoned</Badge>
-  }
-}
 
 const EVENT_LABEL: Record<MatchEventType, string> = {
   'match-start': 'Match start',
@@ -56,6 +38,10 @@ const EVENT_LABEL: Record<MatchEventType, string> = {
 export function MatchDetailPage() {
   const { matchId } = useParams<{ matchId: string }>()
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [formOpen, setFormOpen] = useState(false)
+  const queryClient = useQueryClient()
+  const { toast } = useToast()
+  const timeZone = useTimeZone()
   const {
     data: detail,
     isPending,
@@ -67,12 +53,80 @@ export function MatchDetailPage() {
     enabled: Boolean(matchId),
   })
 
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ['match', matchId] })
+    void queryClient.invalidateQueries({ queryKey: ['matches'] })
+  }
+
+  const startMutation = useMutation({
+    mutationFn: () => getServices().matches.start(matchId ?? ''),
+    onSuccess: () => {
+      invalidate()
+      toast({
+        title: 'Match started',
+        description: 'The match is now live.',
+        variant: 'success',
+      })
+    },
+    onError: (err) => {
+      toast({
+        title: 'Could not start match',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'danger',
+      })
+    },
+  })
+
+  const archiveMutation = useMutation({
+    mutationFn: () => getServices().matches.archive(matchId ?? ''),
+    onSuccess: () => {
+      invalidate()
+      toast({
+        title: 'Match archived',
+        description: 'The match was archived.',
+        duration: 8000,
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            void getServices()
+              .matches.restore(matchId ?? '')
+              .then(invalidate)
+              .catch(() => undefined)
+          },
+        },
+      })
+    },
+    onError: (err) => {
+      toast({
+        title: 'Could not archive match',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'danger',
+      })
+    },
+  })
+
+  const restoreMutation = useMutation({
+    mutationFn: () => getServices().matches.restore(matchId ?? ''),
+    onSuccess: () => {
+      invalidate()
+      toast({ title: 'Match restored', variant: 'success' })
+    },
+    onError: (err) => {
+      toast({
+        title: 'Could not restore match',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'danger',
+      })
+    },
+  })
+
   const innings = detail?.innings ?? []
   const currentInnings =
     innings.find((entry) => !entry.state.isComplete) ??
     innings[innings.length - 1]
   const selectedInnings =
     innings.find((entry) => entry.innings.id === selectedId) ?? currentInnings
+  const hasOverData = innings.some((entry) => entry.overSummary.length > 0)
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
@@ -121,7 +175,48 @@ export function MatchDetailPage() {
                     {detail.teamB.name}
                   </h1>
                 </div>
-                <MatchStatusBadge status={detail.match.status} />
+                <div className="flex shrink-0 items-center gap-2">
+                  <StatusBadge status={detail.match.status} />
+                  {detail.match.isArchived ? (
+                    <Badge variant="outline">Archived</Badge>
+                  ) : null}
+                  <Menu
+                    label="Match actions"
+                    items={[
+                      {
+                        id: 'edit',
+                        label: 'Edit match',
+                        onSelect: () => setFormOpen(true),
+                      },
+                      ...(detail.match.status === 'upcoming' &&
+                      !detail.match.isArchived
+                        ? [
+                            {
+                              id: 'start',
+                              label: 'Start match',
+                              onSelect: () => startMutation.mutate(),
+                            },
+                          ]
+                        : []),
+                      ...(detail.match.isArchived
+                        ? [
+                            {
+                              id: 'restore',
+                              label: 'Restore',
+                              onSelect: () => restoreMutation.mutate(),
+                            },
+                          ]
+                        : [
+                            {
+                              id: 'archive',
+                              label: 'Archive',
+                              variant: 'danger' as const,
+                              onSelect: () => archiveMutation.mutate(),
+                            },
+                          ]),
+                    ]}
+                  />
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-muted">
@@ -136,7 +231,7 @@ export function MatchDetailPage() {
                     className="size-3.5 shrink-0"
                     aria-hidden="true"
                   />
-                  {formatMatchDate(detail.match.startsAt)}
+                  {formatMatchStart(detail.match.startsAt, timeZone)}
                 </span>
                 <span>
                   {detail.match.format}
@@ -227,6 +322,21 @@ export function MatchDetailPage() {
             />
           )}
 
+          {hasOverData ? (
+            <section
+              aria-labelledby="charts-heading"
+              className="flex flex-col gap-3"
+            >
+              <h2
+                id="charts-heading"
+                className="text-section-title font-semibold text-foreground"
+              >
+                Charts
+              </h2>
+              <MatchCharts innings={innings} />
+            </section>
+          ) : null}
+
           {detail.match.status === 'live' && selectedInnings ? (
             <ScoringPanel
               matchId={detail.match.id}
@@ -293,7 +403,7 @@ export function MatchDetailPage() {
                         {EVENT_LABEL[event.type]}
                       </span>
                       <span className="text-caption text-muted">
-                        {formatMatchDate(event.createdAt)}
+                        {formatMatchStart(event.createdAt, timeZone)}
                       </span>
                     </div>
                     <p className="mt-0.5 text-body text-muted">
@@ -305,6 +415,15 @@ export function MatchDetailPage() {
             </section>
           ) : null}
         </>
+      ) : null}
+
+      {detail ? (
+        <MatchFormDialog
+          open={formOpen}
+          onOpenChange={setFormOpen}
+          match={detail.match}
+          onSaved={invalidate}
+        />
       ) : null}
     </div>
   )

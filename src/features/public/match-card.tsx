@@ -16,7 +16,7 @@ function formatStartsAt(iso: string): string {
   }).format(new Date(iso))
 }
 
-function StatusBadge({ status }: { status: MatchStatus }) {
+export function StatusBadge({ status }: { status: MatchStatus }) {
   switch (status) {
     case 'live':
       return <Badge variant="live">LIVE</Badge>

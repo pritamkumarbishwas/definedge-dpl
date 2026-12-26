@@ -49,9 +49,13 @@ export function formatDate(
 ): string {
   if (!iso) return ''
   if (DATE_ONLY.test(iso)) {
-    const [year, month, day] = iso.split('-').map(Number)
+    const [yearStr, monthStr, dayStr] = iso.split('-')
+    const year = Number(yearStr)
+    const month = Number(monthStr)
+    const day = Number(dayStr)
     if (!year || !month || !day) return iso
-    return `${day} ${MONTHS_SHORT[month - 1]} ${year}`
+    // dayStr is already zero-padded by the DATE_ONLY pattern, keeping DD MMM YYYY.
+    return `${dayStr} ${MONTHS_SHORT[month - 1]} ${year}`
   }
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso

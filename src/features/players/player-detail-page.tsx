@@ -1,13 +1,27 @@
-import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, CalendarDays, Mail, Phone } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, CalendarDays, Mail, Phone, UserPlus } from 'lucide-react'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { ErrorState } from '@/components/ui/error-state'
+import { Input } from '@/components/ui/input'
+import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useToast } from '@/components/ui/toast'
 import { TeamAvatar } from '@/features/teams/team-avatar'
+import { useTimeZone } from '@/features/settings/settings-context'
+import { formatDate } from '@/lib/date'
 import { cn } from '@/lib/utils'
 import { getServices } from '@/services'
 import type { PlayerRole } from '@/types/domain'
@@ -31,15 +45,12 @@ function bowlingLabel(bowlingStyle?: string): string {
   return bowlingStyle.charAt(0).toUpperCase() + bowlingStyle.slice(1)
 }
 
-function formatJoined(iso: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'long',
-    year: 'numeric',
-  }).format(new Date(iso))
-}
-
 export function PlayerDetailPage() {
   const { playerId } = useParams<{ playerId: string }>()
+  const queryClient = useQueryClient()
+  const { toast } = useToast()
+  const timeZone = useTimeZone()
+  const [claimOpen, setClaimOpen] = useState(false)
   const {
     data: player,
     isPending,
@@ -50,6 +61,43 @@ export function PlayerDetailPage() {
     queryFn: () => getServices().players.get(playerId ?? ''),
     enabled: Boolean(playerId),
   })
+  const { data: teams } = useQuery({
+    queryKey: ['teams'],
+    queryFn: () => getServices().teams.list(),
+    enabled: Boolean(playerId),
+  })
+
+  const claimMutation = useMutation({
+    mutationFn: ({ teamId, message }: { teamId: string; message: string }) =>
+      getServices().claims.create({
+        playerId: playerId ?? '',
+        teamId,
+        message: message.trim() || undefined,
+      }),
+    onSuccess: () => {
+      setClaimOpen(false)
+      void queryClient.invalidateQueries({ queryKey: ['claims'] })
+      void queryClient.invalidateQueries({ queryKey: ['notifications'] })
+      toast({
+        title: 'Squad request sent',
+        description: 'An admin can approve it from the bell or the team page.',
+        variant: 'success',
+      })
+    },
+    onError: (err) => {
+      toast({
+        title: 'Could not send request',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'danger',
+      })
+    },
+  })
+
+  const eligibleTeams = (teams ?? []).filter(
+    (team) =>
+      !player?.squads.some((squad) => squad.team.id === team.id) &&
+      !team.isArchived,
+  )
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
@@ -134,7 +182,7 @@ export function PlayerDetailPage() {
                       className="size-3.5 shrink-0 text-muted"
                       aria-hidden="true"
                     />
-                    {formatJoined(player.createdAt)}
+                    {formatDate(player.createdAt, timeZone)}
                   </p>
                 </div>
               </CardContent>
@@ -145,7 +193,7 @@ export function PlayerDetailPage() {
             aria-labelledby="squads-heading"
             className="flex flex-col gap-3"
           >
-            <div className="flex items-baseline gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2
                 id="squads-heading"
                 className="text-section-title font-semibold text-foreground"
@@ -156,6 +204,16 @@ export function PlayerDetailPage() {
                 {player.squads.length}{' '}
                 {player.squads.length === 1 ? 'team' : 'teams'}
               </span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto"
+                disabled={eligibleTeams.length === 0}
+                onClick={() => setClaimOpen(true)}
+              >
+                <UserPlus className="size-4" aria-hidden="true" />
+                Request to join
+              </Button>
             </div>
             {player.squads.length === 0 ? (
               <p className="rounded-control border border-border bg-surface px-4 py-3 text-caption text-muted">
@@ -250,6 +308,97 @@ export function PlayerDetailPage() {
           </section>
         </>
       ) : null}
+
+      {player ? (
+        <ClaimRequestDialog
+          open={claimOpen}
+          onOpenChange={setClaimOpen}
+          playerName={player.name}
+          teams={eligibleTeams}
+          pending={claimMutation.isPending}
+          onSubmit={(teamId, message) =>
+            claimMutation.mutate({ teamId, message })
+          }
+        />
+      ) : null}
     </div>
+  )
+}
+
+interface ClaimRequestDialogProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  playerName: string
+  teams: Array<{ id: string; name: string }>
+  pending: boolean
+  onSubmit: (teamId: string, message: string) => void
+}
+
+function ClaimRequestDialog({
+  open,
+  onOpenChange,
+  playerName,
+  teams,
+  pending,
+  onSubmit,
+}: ClaimRequestDialogProps) {
+  const [teamId, setTeamId] = useState('')
+  const [message, setMessage] = useState('')
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) return
+        // Reset when reopening.
+        setTeamId('')
+        setMessage('')
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Request to join a squad</DialogTitle>
+          <DialogDescription>
+            Simulates {playerName} asking to join a team. An admin approves or
+            declines the request.
+          </DialogDescription>
+        </DialogHeader>
+        <Select
+          label="Team"
+          isRequired
+          value={teamId}
+          onValueChange={setTeamId}
+          placeholder="Select a team"
+          options={[
+            { value: '', label: 'Select a team' },
+            ...teams.map((team) => ({ value: team.id, label: team.name })),
+          ]}
+          disabled={pending}
+        />
+        <Input
+          label="Message"
+          placeholder="Optional note for the admin"
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          disabled={pending}
+        />
+        <DialogFooter>
+          <Button
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            disabled={pending}
+          >
+            Cancel
+          </Button>
+          <Button
+            disabled={pending || teamId === ''}
+            onClick={() => onSubmit(teamId, message)}
+          >
+            {pending ? 'Sending…' : 'Send request'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

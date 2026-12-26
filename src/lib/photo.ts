@@ -38,8 +38,13 @@ export function validatePhotoFile(file: File): void {
 
 /** Validates then reads the file as a data URL (rejected on failure). */
 export function readPhotoAsDataUrl(file: File): Promise<string> {
-  validatePhotoFile(file)
   return new Promise((resolve, reject) => {
+    try {
+      validatePhotoFile(file)
+    } catch (err) {
+      reject(err)
+      return
+    }
     const reader = new FileReader()
     reader.onload = () => {
       const result = reader.result
