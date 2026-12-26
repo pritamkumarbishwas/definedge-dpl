@@ -13,6 +13,10 @@ export interface ChartPalette {
   secondary: string
   /** Wickets and danger accents. */
   wicket: string
+  /** Neutral categorical tones for multi-slice charts; never wickets. */
+  tertiary: string
+  quaternary: string
+  quinary: string
   /** Grid lines. */
   grid: string
   /** Axis ticks and labels. */
@@ -39,6 +43,9 @@ export function readChartPalette(): ChartPalette {
     primary: readVar('--chart-primary', '#0f6b4b'),
     secondary: readVar('--chart-secondary', '#14201b'),
     wicket: readVar('--chart-wicket', '#b3261e'),
+    tertiary: readVar('--chart-tertiary', '#40705a'),
+    quaternary: readVar('--chart-quaternary', '#7e9188'),
+    quinary: readVar('--chart-quinary', '#aab9b0'),
     grid: readVar('--divider', '#eaefea'),
     axis: readVar('--muted-foreground', '#556059'),
     surface: readVar('--surface', '#ffffff'),

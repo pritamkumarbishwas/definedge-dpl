@@ -11,6 +11,7 @@ import {
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/toast'
 import { formatRelativeTime } from '@/lib/date'
 import { cn } from '@/lib/utils'
@@ -46,7 +47,12 @@ export function NotificationBell() {
   const queryClient = useQueryClient()
   const { toast } = useToast()
 
-  const { data: notifications } = useQuery({
+  const {
+    data: notifications,
+    isPending: isLoading,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ['notifications'],
     queryFn: () => getServices().notifications.list(),
   })
@@ -190,7 +196,32 @@ export function NotificationBell() {
             </Button>
           </div>
 
-          {visible.length === 0 ? (
+          {isLoading ? (
+            <div
+              className="flex flex-col gap-3 px-4 py-4"
+              aria-busy="true"
+              aria-label="Loading notifications"
+            >
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-12 w-full" />
+              ))}
+            </div>
+          ) : error ? (
+            <div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
+              <p className="text-caption text-muted">
+                {error instanceof Error
+                  ? error.message
+                  : 'Could not load notifications.'}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : visible.length === 0 ? (
             <p className="px-4 py-8 text-center text-caption text-muted">
               You're all caught up.
             </p>

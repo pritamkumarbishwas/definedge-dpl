@@ -135,6 +135,7 @@ export function PlayerDetailPage() {
             <CardContent className="flex items-center gap-4 p-5">
               <PlayerAvatar
                 name={player.name}
+                photoUrl={player.photoUrl}
                 className="size-14 text-section-title"
               />
               <div className="min-w-0">
@@ -233,6 +234,7 @@ export function PlayerDetailPage() {
                       <TeamAvatar
                         shortName={squad.team.shortName}
                         color={squad.team.color}
+                        photoUrl={squad.team.photoUrl}
                         className="size-9 text-caption"
                       />
                       <span className="truncate text-body font-medium text-foreground hover:underline">

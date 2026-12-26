@@ -2,19 +2,11 @@ import { CalendarDays, MapPin } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
+import { useTimeZone } from '@/features/settings/settings-context'
+import { formatMatchStart } from '@/lib/date'
 import { cn } from '@/lib/utils'
 import type { MatchListItem } from '@/services'
 import type { MatchStatus } from '@/types/domain'
-
-function formatStartsAt(iso: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(iso))
-}
 
 export function StatusBadge({ status }: { status: MatchStatus }) {
   switch (status) {
@@ -40,6 +32,7 @@ export function MatchCard({
   entry: MatchListItem
   className?: string
 }) {
+  const timeZone = useTimeZone()
   const { match, teamA, teamB, venue, scores, result } = entry
   const { status } = match
   const isUpcoming = status === 'scheduled' || status === 'toss-done'
@@ -93,7 +86,7 @@ export function MatchCard({
         {isUpcoming ? (
           <p className="flex items-center gap-1.5 text-caption text-muted">
             <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
-            {formatStartsAt(match.startsAt)}
+            {formatMatchStart(match.startsAt, timeZone)}
           </p>
         ) : null}
 

@@ -159,6 +159,7 @@ export function TournamentsPage() {
                     key={teamId}
                     shortName={team.shortName}
                     color={team.color}
+                    photoUrl={team.photoUrl}
                     className="size-7 text-caption"
                   />
                 ) : null
@@ -283,6 +284,23 @@ export function TournamentsPage() {
             <EmptyState
               title="No tournaments yet"
               description="Tournaments will appear here once they are created for your organization."
+            />
+          }
+          noMatchesState={
+            <EmptyState
+              title="No matching tournaments"
+              description="No tournaments match your search."
+              action={
+                includeArchived ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setIncludeArchived(false)}
+                  >
+                    Hide archived tournaments
+                  </Button>
+                ) : undefined
+              }
             />
           }
           actions={(tournament) => ({

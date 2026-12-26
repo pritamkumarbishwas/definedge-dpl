@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Printer } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
@@ -603,6 +603,7 @@ function MatchDetailView({
               <TeamAvatar
                 shortName={detail.teamA.shortName}
                 color={detail.teamA.color}
+                photoUrl={detail.teamA.photoUrl}
                 className="size-10 shrink-0"
               />
               <h1 className="truncate text-title font-semibold text-foreground">
@@ -964,6 +965,16 @@ function MatchDetailView({
                 ariaLabel="Select innings"
               />
             ) : null}
+            <div className="flex justify-end" data-no-print>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => window.print()}
+              >
+                <Printer className="size-4" aria-hidden="true" />
+                Print scorecard
+              </Button>
+            </div>
             <InningsScorecard
               innings={selectedInnings}
               players={detail.players}

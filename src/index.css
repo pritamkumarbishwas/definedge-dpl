@@ -70,6 +70,11 @@
   --chart-primary: #0f6b4b;
   --chart-secondary: #14201b;
   --chart-wicket: #b3261e;
+  /* Neutral categorical tones for multi-slice charts (extras pie); the
+     wicket colour is reserved for wickets and never used here. */
+  --chart-tertiary: #40705a;
+  --chart-quaternary: #7e9188;
+  --chart-quinary: #aab9b0;
 
   /* States */
   --disabled: #e2e7e3;
@@ -119,6 +124,9 @@
   --chart-primary: #3fae82;
   --chart-secondary: #9db3a8;
   --chart-wicket: #f87171;
+  --chart-tertiary: #67a184;
+  --chart-quaternary: #8b9c93;
+  --chart-quinary: #6e7f76;
 
   /* States */
   --disabled: #232e28;

@@ -176,8 +176,39 @@ export function MatchCharts({
     tick: { fill: palette.axis, fontSize: 11 },
     stroke: palette.grid,
   }
-  const pieColors = [palette.primary, palette.secondary, palette.wicket]
+  const pieColors = [
+    palette.primary,
+    palette.secondary,
+    palette.tertiary,
+    palette.quaternary,
+    palette.quinary,
+  ]
   const pieOpacity = [1, 0.72, 0.5, 0.85, 0.35]
+
+  /** Accessible text summary under the Manhattan chart. */
+  const manhattanSummary = useMemo(() => {
+    let best: { label: string; runs: number; over: number } | undefined
+    let wicketOvers = 0
+    for (const entry of series) {
+      for (const over of entry.overs) {
+        if (!best || over.runs > best.runs) {
+          best = { label: entry.label, runs: over.runs, over: over.over }
+        }
+        if (over.wickets > 0) wicketOvers += 1
+      }
+    }
+    if (!best) return ''
+    return `Highest over: ${best.label} ${best.runs} run${best.runs === 1 ? '' : 's'} (over ${best.over}). ${wicketOvers} over${wicketOvers === 1 ? '' : 's'} with a wicket.`
+  }, [series])
+
+  /** Accessible text summary under the worm chart. */
+  const wormSummary = useMemo(() => {
+    const totals = innings.map((entry) => {
+      const name = entry.team.shortName || 'Innings'
+      return `${name} ${entry.state.runs}/${entry.state.wickets} in ${entry.state.overs} ov`
+    })
+    return totals.length > 0 ? `Final scores: ${totals.join(' · ')}.` : ''
+  }, [innings])
 
   return (
     <div className="flex flex-col gap-4">
@@ -233,6 +264,9 @@ export function MatchCharts({
                 </BarChart>
               </ResponsiveContainer>
             </div>
+            {manhattanSummary ? (
+              <p className="text-caption text-muted">{manhattanSummary}</p>
+            ) : null}
           </CardContent>
         </Card>
 
@@ -276,6 +310,9 @@ export function MatchCharts({
                 </LineChart>
               </ResponsiveContainer>
             </div>
+            {wormSummary ? (
+              <p className="text-caption text-muted">{wormSummary}</p>
+            ) : null}
           </CardContent>
         </Card>
       </div>
@@ -462,20 +499,6 @@ export function MatchCharts({
                 <h3 className="text-body font-semibold text-foreground">
                   Extras · {entry.label}
                 </h3>
-                <p className="text-body text-muted">
-                  <span className="font-semibold tabular-nums text-foreground">
-                    {entry.extras.total}
-                  </span>{' '}
-                  (b {entry.extras.byes}, lb {entry.extras.legByes}, w{' '}
-                  {entry.extras.wides}
-                  {entry.extras.noBalls > 0
-                    ? `, nb ${entry.extras.noBalls}`
-                    : ''}
-                  {entry.extras.penalties > 0
-                    ? `, p ${entry.extras.penalties}`
-                    : ''}
-                  )
-                </p>
                 {slices.length > 0 ? (
                   <div
                     className="h-44 w-full"
@@ -512,6 +535,24 @@ export function MatchCharts({
                 ) : (
                   <p className="text-caption text-muted">No extras yet.</p>
                 )}
+                <p className="text-caption text-muted">
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {entry.extras.total}
+                  </span>{' '}
+                  extra{entry.extras.total === 1 ? '' : 's'} (b{' '}
+                  {entry.extras.byes}, lb {entry.extras.legByes}, w{' '}
+                  {entry.extras.wides}
+                  {entry.extras.noBalls > 0
+                    ? `, nb ${entry.extras.noBalls}`
+                    : ''}
+                  {entry.extras.penalties > 0
+                    ? `, p ${entry.extras.penalties}`
+                    : ''}
+                  )
+                  {slices.length > 0
+                    ? ` — largest: ${slices.reduce((max, slice) => (slice.value > max.value ? slice : max), slices[0]).name}.`
+                    : '.'}
+                </p>
               </CardContent>
             </Card>
           )

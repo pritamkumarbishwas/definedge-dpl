@@ -78,6 +78,7 @@ function StepOne({ onSent }: { onSent: (identifier: string) => void }) {
     formState: { errors },
   } = useForm<StepOneValues>({
     resolver: zodResolver(stepOneSchema),
+    mode: 'onTouched',
     defaultValues: { identifier: '' },
   })
 

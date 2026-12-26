@@ -251,11 +251,14 @@ export function DataTable<T>({
             ) : null}
             {columns.map((column) => {
               const isSorted = sort?.key === column.key
-              const ariaSort = !isSorted
-                ? undefined
-                : sort!.direction === 'asc'
+              const isSortable = Boolean(column.sortable && column.sortValue)
+              const ariaSort = isSorted
+                ? sort!.direction === 'asc'
                   ? 'ascending'
                   : 'descending'
+                : isSortable
+                  ? 'none'
+                  : undefined
               return (
                 <TableHead
                   key={column.key}

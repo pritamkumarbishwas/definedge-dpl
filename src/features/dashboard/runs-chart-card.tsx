@@ -22,6 +22,22 @@ export function RunsChartCard() {
     queryFn: () => getServices().dashboard.getRunsPerMatch(10),
   })
   const points = data ?? []
+  const summary =
+    points.length > 0
+      ? (() => {
+          const best = points.reduce((max, point) =>
+            point.runs > max.runs ? point : max,
+          )
+          const worst = points.reduce((min, point) =>
+            point.runs < min.runs ? point : min,
+          )
+          const average = Math.round(
+            points.reduce((total, point) => total + point.runs, 0) /
+              points.length,
+          )
+          return `Across the last ${points.length} completed match${points.length === 1 ? '' : 'es'}: highest ${best.runs} (${best.label}), lowest ${worst.runs} (${worst.label}), average ${average}.`
+        })()
+      : ''
 
   return (
     <DashboardSection
@@ -80,6 +96,9 @@ export function RunsChartCard() {
           </BarChart>
         </ResponsiveContainer>
       </div>
+      {summary ? (
+        <p className="mt-2 text-caption text-muted">{summary}</p>
+      ) : null}
     </DashboardSection>
   )
 }

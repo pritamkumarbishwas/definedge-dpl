@@ -3,6 +3,8 @@ import { cn } from '@/lib/utils'
 interface TeamAvatarProps {
   shortName: string
   color: string
+  /** Uploaded photo (data URL); the short name is shown when absent. */
+  photoUrl?: string
   className?: string
 }
 
@@ -22,11 +24,16 @@ function prefersDarkText(hex: string): boolean {
   return luminance > 0.179
 }
 
-export function TeamAvatar({ shortName, color, className }: TeamAvatarProps) {
+export function TeamAvatar({
+  shortName,
+  color,
+  photoUrl,
+  className,
+}: TeamAvatarProps) {
   return (
     <span
       className={cn(
-        'flex size-11 shrink-0 items-center justify-center rounded-control text-body font-semibold tracking-tight',
+        'flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-control text-body font-semibold tracking-tight',
         className,
       )}
       style={{
@@ -35,7 +42,11 @@ export function TeamAvatar({ shortName, color, className }: TeamAvatarProps) {
       }}
       aria-hidden="true"
     >
-      {shortName}
+      {photoUrl ? (
+        <img src={photoUrl} alt="" className="size-full object-cover" />
+      ) : (
+        shortName
+      )}
     </span>
   )
 }

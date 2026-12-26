@@ -92,7 +92,11 @@ export function TeamsPage() {
         sortValue: (team) => team.name,
         cell: (team) => (
           <div className="flex items-center gap-3">
-            <TeamAvatar shortName={team.shortName} color={team.color} />
+            <TeamAvatar
+              shortName={team.shortName}
+              color={team.color}
+              photoUrl={team.photoUrl}
+            />
             <button
               type="button"
               onClick={() => navigate(`/app/teams/${team.id}`)}
@@ -231,6 +235,23 @@ export function TeamsPage() {
             <EmptyState
               title="No teams yet"
               description="Teams will appear here once they are added to your organization."
+            />
+          }
+          noMatchesState={
+            <EmptyState
+              title="No matching teams"
+              description="No teams match your search."
+              action={
+                includeArchived ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setIncludeArchived(false)}
+                  >
+                    Hide archived teams
+                  </Button>
+                ) : undefined
+              }
             />
           }
           actions={(team) => ({

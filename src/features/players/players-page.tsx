@@ -137,7 +137,7 @@ export function PlayersPage() {
         sortValue: (player) => player.name,
         cell: (player) => (
           <div className="flex items-center gap-3">
-            <PlayerAvatar name={player.name} />
+            <PlayerAvatar name={player.name} photoUrl={player.photoUrl} />
             <div className="flex min-w-0 flex-col">
               <button
                 type="button"

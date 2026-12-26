@@ -145,6 +145,7 @@ export function TournamentDetailPage() {
             <TeamAvatar
               shortName={row.team.shortName}
               color={row.team.color}
+              photoUrl={row.team.photoUrl}
               className="size-7 text-caption"
             />
             <span className="font-medium text-foreground">{row.team.name}</span>
@@ -325,6 +326,7 @@ export function TournamentDetailPage() {
                       <TeamAvatar
                         shortName={row.team.shortName}
                         color={row.team.color}
+                        photoUrl={row.team.photoUrl}
                         className="size-7 text-caption"
                       />
                       <span className="text-caption text-foreground">
@@ -427,6 +429,16 @@ export function TournamentDetailPage() {
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
+                  {pointsRows.length > 0 ? (
+                    <p className="mt-2 text-caption text-muted">
+                      {(() => {
+                        const leader = pointsRows.reduce((max, row) =>
+                          row.points > max.points ? row : max,
+                        )
+                        return `Leader: ${leader.name} with ${leader.points} point${leader.points === 1 ? '' : 's'} across ${pointsRows.length} team${pointsRows.length === 1 ? '' : 's'}.`
+                      })()}
+                    </p>
+                  ) : null}
                 </CardContent>
               </Card>
             </section>

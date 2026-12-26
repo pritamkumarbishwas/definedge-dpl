@@ -134,6 +134,7 @@ export function TeamDetailPage() {
               <TeamAvatar
                 shortName={team.shortName}
                 color={team.color}
+                photoUrl={team.photoUrl}
                 className="size-14 text-section-title"
               />
               <div className="min-w-0">

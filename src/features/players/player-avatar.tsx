@@ -2,6 +2,8 @@ import { cn } from '@/lib/utils'
 
 interface PlayerAvatarProps {
   name: string
+  /** Uploaded photo (data URL); initials are shown when absent. */
+  photoUrl?: string
   className?: string
 }
 
@@ -13,16 +15,20 @@ function initials(name: string): string {
   return (first + last).toUpperCase()
 }
 
-export function PlayerAvatar({ name, className }: PlayerAvatarProps) {
+export function PlayerAvatar({ name, photoUrl, className }: PlayerAvatarProps) {
   return (
     <span
       className={cn(
-        'flex size-10 shrink-0 items-center justify-center rounded-full bg-divider text-caption font-semibold text-muted',
+        'flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-divider text-caption font-semibold text-muted',
         className,
       )}
       aria-hidden="true"
     >
-      {initials(name)}
+      {photoUrl ? (
+        <img src={photoUrl} alt="" className="size-full object-cover" />
+      ) : (
+        initials(name)
+      )}
     </span>
   )
 }

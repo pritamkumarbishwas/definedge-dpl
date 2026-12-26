@@ -88,6 +88,7 @@ function SignInForm() {
     formState: { errors, isSubmitting },
   } = useForm<SignInFormValues>({
     resolver: zodResolver(signInSchema),
+    mode: 'onTouched',
     defaultValues: { identifier: '', password: '', remember: true },
   })
 
@@ -114,6 +115,11 @@ function SignInForm() {
   const onSubmit = handleSubmit(async (values) => {
     try {
       await signIn({ email: values.identifier, password: values.password })
+      toast({
+        title: 'Signed in',
+        description: 'Welcome back to CricketHub.',
+        variant: 'success',
+      })
       navigate('/app', { replace: true })
     } catch (error) {
       const message =
@@ -136,6 +142,7 @@ function SignInForm() {
         type="text"
         autoComplete="username"
         placeholder="you@club.com"
+        isRequired
         error={errors.identifier?.message}
         {...register('identifier')}
       />
@@ -144,6 +151,7 @@ function SignInForm() {
         type="password"
         autoComplete="current-password"
         placeholder="••••••••"
+        isRequired
         error={errors.password?.message}
         {...register('password')}
       />
@@ -198,6 +206,7 @@ function SignUpForm() {
     formState: { errors, isSubmitting },
   } = useForm<SignUpFormValues>({
     resolver: zodResolver(signUpSchema),
+    mode: 'onTouched',
     defaultValues: { fullName: '', email: '', password: '', inviteCode: '' },
   })
 
@@ -208,6 +217,11 @@ function SignUpForm() {
         email: values.email,
         password: values.password,
         inviteCode: values.inviteCode || undefined,
+      })
+      toast({
+        title: 'Account created',
+        description: 'Welcome to CricketHub.',
+        variant: 'success',
       })
       navigate('/app', { replace: true })
     } catch (error) {
@@ -231,6 +245,7 @@ function SignUpForm() {
         type="text"
         autoComplete="name"
         placeholder="Your name"
+        isRequired
         error={errors.fullName?.message}
         {...register('fullName')}
       />
@@ -239,6 +254,7 @@ function SignUpForm() {
         type="email"
         autoComplete="email"
         placeholder="you@club.com"
+        isRequired
         error={errors.email?.message}
         {...register('email')}
       />
@@ -248,6 +264,7 @@ function SignUpForm() {
         autoComplete="new-password"
         placeholder="••••••••"
         hint="Use at least 8 characters"
+        isRequired
         error={errors.password?.message}
         {...register('password')}
       />
