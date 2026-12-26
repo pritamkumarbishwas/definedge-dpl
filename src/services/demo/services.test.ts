@@ -249,6 +249,93 @@ describe('matches service', () => {
     expect(tossed.result).toBeUndefined()
     expect(tossed.events.some((event) => event.type === 'toss')).toBe(true)
   })
+
+  it('filters by venue, scorer and date range', async () => {
+    const all = await call(() => services.matches.list())
+
+    const greenfield = await call(() =>
+      services.matches.list({ venueId: 'venue-greenfield' }),
+    )
+    expect(greenfield.length).toBeGreaterThan(0)
+    for (const entry of greenfield) {
+      expect(entry.match.venueId).toBe('venue-greenfield')
+    }
+
+    const scored = all.find((entry) => entry.match.scorerUserIds.length > 0)
+    if (!scored) throw new Error('expected a seeded match with a scorer')
+    const [scorerId] = scored.match.scorerUserIds
+    const byScorer = await call(() =>
+      services.matches.list({ scorerUserId: scorerId }),
+    )
+    expect(byScorer.some((entry) => entry.match.id === scored.match.id)).toBe(
+      true,
+    )
+    for (const entry of byScorer) {
+      expect(entry.match.scorerUserIds).toContain(scorerId)
+    }
+
+    const window = await call(() =>
+      services.matches.list({ dateFrom: '2026-12-24', dateTo: '2026-12-24' }),
+    )
+    const expected = all
+      .filter((entry) => entry.match.date === '2026-12-24')
+      .map((entry) => entry.match.id)
+      .sort()
+    expect(window.map((entry) => entry.match.id).sort()).toEqual(expected)
+  })
+
+  it('resolves scorer display names on list rows', async () => {
+    const matches = await call(() => services.matches.list())
+    const m1 = matches.find((entry) => entry.match.id === 'match-m1')
+    expect(m1?.scorerNames).toEqual(['Meera Joshi'])
+
+    const c3 = matches.find((entry) => entry.match.id === 'match-c3')
+    expect(c3?.scorerNames).toEqual(['Kabir Singh'])
+  })
+
+  it('exposes every delivery sorted by innings, over and ball', async () => {
+    const detail = await call(() => services.matches.get('match-m1'))
+    const events = detail.ballEvents
+    expect(events.length).toBeGreaterThan(0)
+
+    const inningsRank = new Map(
+      detail.innings.map((entry, index) => [entry.innings.id, index]),
+    )
+    let previous: [number, number, number] | null = null
+    for (const event of events) {
+      const rank: [number, number, number] = [
+        inningsRank.get(event.inningsId) ?? Number.MAX_SAFE_INTEGER,
+        event.over,
+        event.ballInOver,
+      ]
+      if (previous) {
+        const ordered =
+          rank[0] > previous[0] ||
+          (rank[0] === previous[0] &&
+            (rank[1] > previous[1] ||
+              (rank[1] === previous[1] && rank[2] >= previous[2])))
+        expect(ordered).toBe(true)
+      }
+      previous = rank
+    }
+  })
+
+  it('keeps scorecard totals in step with the scoring context', async () => {
+    const detail = await call(() => services.matches.get('match-m1'))
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+
+    const active = detail.innings.find(
+      (entry) => entry.innings.id === ctx.inningsId,
+    )
+    if (!active) throw new Error('expected the active innings in the detail')
+    expect(active.state.runs).toBe(ctx.state.runs)
+    expect(active.state.wickets).toBe(ctx.state.wickets)
+    expect(active.state.balls).toBe(ctx.state.balls)
+    expect(active.state.overs).toBe(ctx.state.overs)
+    expect(active.state.extras.total).toBe(ctx.state.extras.total)
+    expect(active.state.batting).toEqual(ctx.state.batting)
+    expect(active.state.bowling).toEqual(ctx.state.bowling)
+  })
 })
 
 describe('teams, players and tournaments', () => {
@@ -1142,6 +1229,21 @@ describe('matches CRUD and lifecycle', () => {
         ]),
       ),
     ).rejects.toBeInstanceOf(ServiceError)
+
+    // A bench larger than four substitutes is rejected.
+    await expect(
+      call(() =>
+        services.matches.saveSquads('match-u3', [
+          {
+            ...xis[0],
+            substitutes: xis[0].xi
+              .slice(0, 5)
+              .map((entry) => ({ playerId: entry.playerId })),
+          },
+          xis[1],
+        ]),
+      ),
+    ).rejects.toThrow(/at most four substitutes/)
 
     // Live matches lock their squads.
     await expect(

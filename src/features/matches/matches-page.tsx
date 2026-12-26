@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/dialog'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
+import { Input } from '@/components/ui/input'
 import { SegmentedTabs } from '@/components/ui/segmented-tabs'
 import { Select } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -31,7 +32,7 @@ import {
   type MatchListItem,
   type MatchListTab,
 } from '@/services'
-import type { MatchFormat } from '@/types/domain'
+import type { MatchFormat, MatchStatus } from '@/types/domain'
 
 import { MatchCalendar } from './match-calendar'
 
@@ -39,10 +40,27 @@ const TABS: Array<{ value: MatchListTab; label: string }> = [
   { value: 'all', label: 'All' },
   { value: 'live', label: 'Live' },
   { value: 'upcoming', label: 'Upcoming' },
-  { value: 'completed', label: 'Completed' },
+  { value: 'completed', label: 'Results' },
   { value: 'drafts', label: 'Drafts' },
   { value: 'archived', label: 'Archived' },
 ]
+
+const STATUSES: MatchStatus[] = [
+  'scheduled',
+  'toss-done',
+  'live',
+  'innings-break',
+  'completed',
+  'abandoned',
+  'cancelled',
+]
+
+function statusLabel(status: MatchStatus): string {
+  return status
+    .split('-')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
 
 const VIEWS: Array<{ value: 'list' | 'calendar'; label: string }> = [
   { value: 'list', label: 'List' },
@@ -63,6 +81,32 @@ function scoreLine(entry: MatchListItem): string {
     .join(' · ')
 }
 
+function canStartMatch(entry: MatchListItem): boolean {
+  return (
+    !entry.match.isDraft &&
+    !entry.match.isArchived &&
+    (entry.match.status === 'scheduled' || entry.match.status === 'toss-done')
+  )
+}
+
+function canScoreMatch(entry: MatchListItem): boolean {
+  return (
+    !entry.match.isDraft &&
+    !entry.match.isArchived &&
+    (entry.match.status === 'live' ||
+      entry.match.status === 'innings-break' ||
+      entry.match.status === 'completed')
+  )
+}
+
+function canCancelMatch(entry: MatchListItem): boolean {
+  return (
+    !entry.match.isDraft &&
+    !entry.match.isArchived &&
+    (entry.match.status === 'scheduled' || entry.match.status === 'toss-done')
+  )
+}
+
 export function MatchesPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -72,11 +116,18 @@ export function MatchesPage() {
 
   const [teamId, setTeamId] = useState('all')
   const [tournamentId, setTournamentId] = useState('all')
+  const [venueId, setVenueId] = useState('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | MatchStatus>('all')
+  const [scorerUserId, setScorerUserId] = useState('all')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
   const [format, setFormat] = useState<'all' | MatchFormat>('all')
   const [includeArchived, setIncludeArchived] = useState(false)
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [scorerDialogOpen, setScorerDialogOpen] = useState(false)
   const [scorerIds, setScorerIds] = useState<string[]>([])
+  const [cancelIds, setCancelIds] = useState<string[] | null>(null)
+  const [cancelReason, setCancelReason] = useState('')
 
   const tab = useMemo<MatchListTab>(() => {
     const value = searchParams.get('tab')
@@ -132,13 +183,29 @@ export function MatchesPage() {
       tab,
       teamId: teamId === 'all' ? undefined : teamId,
       tournamentId: tournamentId === 'all' ? undefined : tournamentId,
+      venueId: venueId === 'all' ? undefined : venueId,
+      status: statusFilter === 'all' ? undefined : statusFilter,
+      scorerUserId: scorerUserId === 'all' ? undefined : scorerUserId,
+      dateFrom: dateFrom || undefined,
+      dateTo: dateTo || undefined,
       format: format === 'all' ? undefined : format,
       includeArchived:
         tab !== 'archived' && tab !== 'drafts' && includeArchived
           ? true
           : undefined,
     }),
-    [tab, teamId, tournamentId, format, includeArchived],
+    [
+      tab,
+      teamId,
+      tournamentId,
+      venueId,
+      statusFilter,
+      scorerUserId,
+      dateFrom,
+      dateTo,
+      format,
+      includeArchived,
+    ],
   )
 
   const {
@@ -159,10 +226,13 @@ export function MatchesPage() {
     queryKey: ['tournaments'],
     queryFn: () => getServices().tournaments.list(),
   })
+  const { data: venues } = useQuery({
+    queryKey: ['venues'],
+    queryFn: () => getServices().venues.list(),
+  })
   const { data: users } = useQuery({
     queryKey: ['users'],
     queryFn: () => getServices().users.list(),
-    enabled: scorerDialogOpen,
   })
 
   const invalidate = useCallback(() => {
@@ -259,6 +329,62 @@ export function MatchesPage() {
     },
   })
 
+  const duplicateMutation = useMutation({
+    mutationFn: (matchId: string) => getServices().matches.duplicate(matchId),
+    onSuccess: (match) => {
+      invalidate()
+      toast({
+        title: 'Match duplicated',
+        description: 'A new draft copy was created.',
+        variant: 'success',
+      })
+      navigate(`/app/matches/${match.id}`)
+    },
+    onError: (err) => {
+      toast({
+        title: 'Could not duplicate match',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'danger',
+      })
+    },
+  })
+
+  const cancelMutation = useMutation({
+    mutationFn: async ({
+      matchIds,
+      reason,
+    }: {
+      matchIds: string[]
+      reason: string
+    }) => {
+      const updated = []
+      for (const matchId of matchIds) {
+        updated.push(await getServices().matches.cancel(matchId, reason))
+      }
+      return updated
+    },
+    onSuccess: (updated) => {
+      invalidate()
+      setCancelIds(null)
+      setCancelReason('')
+      setSelectedIds([])
+      toast({
+        title: updated.length === 1 ? 'Match cancelled' : 'Matches cancelled',
+        description: `${updated.length} match${
+          updated.length === 1 ? '' : 'es'
+        } cancelled.`,
+        variant: 'success',
+      })
+    },
+    onError: (err) => {
+      toast({
+        title: 'Could not cancel match',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'danger',
+      })
+    },
+  })
+
   const teamOptions = useMemo(
     () => [
       { value: 'all', label: 'All teams' },
@@ -283,11 +409,51 @@ export function MatchesPage() {
     ],
     [],
   )
+  const venueFilterOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All venues' },
+      ...(venues ?? []).map((venue) => ({
+        value: venue.id,
+        label: venue.city ? `${venue.name}, ${venue.city}` : venue.name,
+      })),
+    ],
+    [venues],
+  )
+  const statusOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All statuses' },
+      ...STATUSES.map((status) => ({
+        value: status,
+        label: statusLabel(status),
+      })),
+    ],
+    [],
+  )
+  const scorerOptions = useMemo(
+    () => [
+      { value: 'all', label: 'All scorers' },
+      ...(users ?? []).map((user) => ({ value: user.id, label: user.name })),
+    ],
+    [users],
+  )
 
   const list = useMemo(() => rows ?? [], [rows])
+  const cancellableSelectedCount = useMemo(
+    () =>
+      list.filter(
+        (entry) =>
+          selectedIds.includes(entry.match.id) && canCancelMatch(entry),
+      ).length,
+    [list, selectedIds],
+  )
   const filtersActive =
     teamId !== 'all' ||
     tournamentId !== 'all' ||
+    venueId !== 'all' ||
+    statusFilter !== 'all' ||
+    scorerUserId !== 'all' ||
+    dateFrom !== '' ||
+    dateTo !== '' ||
     format !== 'all' ||
     includeArchived ||
     tab !== 'all'
@@ -295,6 +461,11 @@ export function MatchesPage() {
   const clearFilters = useCallback(() => {
     setTeamId('all')
     setTournamentId('all')
+    setVenueId('all')
+    setStatusFilter('all')
+    setScorerUserId('all')
+    setDateFrom('')
+    setDateTo('')
     setFormat('all')
     setIncludeArchived(false)
   }, [])
@@ -378,6 +549,15 @@ export function MatchesPage() {
         ),
       },
       {
+        key: 'scorers',
+        header: 'Scorers',
+        cell: (entry) => (
+          <span className="text-caption text-muted">
+            {entry.scorerNames.length > 0 ? entry.scorerNames.join(', ') : '—'}
+          </span>
+        ),
+      },
+      {
         key: 'score',
         header: 'Score / Result',
         cell: (entry) => {
@@ -427,6 +607,10 @@ export function MatchesPage() {
         { header: 'Tournament', value: (entry) => entry.tournamentName },
         { header: 'Format', value: (entry) => entry.match.format },
         { header: 'Status', value: (entry) => entry.match.status },
+        {
+          header: 'Scorers',
+          value: (entry) => entry.scorerNames.join('; '),
+        },
         { header: 'Scores', value: (entry) => scoreLine(entry) },
         { header: 'Result', value: (entry) => entry.result?.description },
       ],
@@ -498,11 +682,48 @@ export function MatchesPage() {
           className="w-52"
         />
         <Select
+          label="Venue"
+          value={venueId}
+          onValueChange={setVenueId}
+          options={venueFilterOptions}
+          className="w-44"
+        />
+        <Select
           label="Format"
           value={format}
           onValueChange={(value) => setFormat(value as 'all' | MatchFormat)}
           options={formatOptions}
           className="w-36"
+        />
+        <Select
+          label="Status"
+          value={statusFilter}
+          onValueChange={(value) =>
+            setStatusFilter(value as 'all' | MatchStatus)
+          }
+          options={statusOptions}
+          className="w-40"
+        />
+        <Select
+          label="Scorer"
+          value={scorerUserId}
+          onValueChange={setScorerUserId}
+          options={scorerOptions}
+          className="w-44"
+        />
+        <Input
+          label="Date from"
+          type="date"
+          value={dateFrom}
+          onChange={(event) => setDateFrom(event.target.value)}
+          className="w-40"
+        />
+        <Input
+          label="Date to"
+          type="date"
+          value={dateTo}
+          onChange={(event) => setDateTo(event.target.value)}
+          className="w-40"
         />
         {tab !== 'archived' && tab !== 'drafts' ? (
           <Checkbox
@@ -537,6 +758,25 @@ export function MatchesPage() {
           >
             <UserRound className="size-4" aria-hidden="true" />
             Assign scorers
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={cancellableSelectedCount === 0}
+            onClick={() => {
+              setCancelReason('')
+              setCancelIds(
+                list
+                  .filter(
+                    (entry) =>
+                      selectedIds.includes(entry.match.id) &&
+                      canCancelMatch(entry),
+                  )
+                  .map((entry) => entry.match.id),
+              )
+            }}
+          >
+            Cancel matches
           </Button>
           <Button variant="ghost" size="sm" onClick={() => setSelectedIds([])}>
             <X className="size-4" aria-hidden="true" />
@@ -598,19 +838,48 @@ export function MatchesPage() {
           emptyState={emptyState}
           noMatchesState={emptyState}
           actions={(entry) => {
-            const canStart =
-              !entry.match.isDraft &&
-              !entry.match.isArchived &&
-              (entry.match.status === 'scheduled' ||
-                entry.match.status === 'toss-done')
+            const canStart = canStartMatch(entry)
             return {
               label: `Row actions for ${entry.teamA.name} vs ${entry.teamB.name}`,
               items: [
+                ...(canScoreMatch(entry)
+                  ? [
+                      {
+                        id: 'score',
+                        label: 'Score',
+                        onSelect: () =>
+                          navigate(`/app/matches/${entry.match.id}/score`),
+                      },
+                    ]
+                  : []),
                 {
                   id: 'view',
                   label: 'View match',
                   onSelect: () => navigate(`/app/matches/${entry.match.id}`),
                 },
+                ...(entry.match.isArchived
+                  ? []
+                  : [
+                      {
+                        id: 'duplicate',
+                        label: 'Duplicate',
+                        onSelect: () =>
+                          duplicateMutation.mutate(entry.match.id),
+                      },
+                    ]),
+                ...(canStart
+                  ? [
+                      {
+                        id: 'cancel',
+                        label: 'Cancel',
+                        variant: 'danger' as const,
+                        onSelect: () => {
+                          setCancelReason('')
+                          setCancelIds([entry.match.id])
+                        },
+                      },
+                    ]
+                  : []),
                 ...(canStart
                   ? [
                       {
@@ -698,6 +967,78 @@ export function MatchesPage() {
               Assign to {selectedIds.length}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={cancelIds !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setCancelIds(null)
+            setCancelReason('')
+          }
+        }}
+      >
+        <DialogContent role="alertdialog">
+          <DialogHeader>
+            <DialogTitle>
+              Cancel {cancelIds?.length === 1 ? 'match' : 'matches'}
+            </DialogTitle>
+            <DialogDescription>
+              {cancelIds?.length === 1
+                ? 'The match is marked cancelled with the reason below.'
+                : 'The selected scheduled matches are marked cancelled with the reason below.'}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="mt-4 flex flex-col gap-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const reason = cancelReason.trim()
+              if (!reason || cancelIds == null) return
+              cancelMutation.mutate({ matchIds: cancelIds, reason })
+            }}
+          >
+            <label
+              htmlFor="cancel-reason"
+              className="block text-caption font-medium text-foreground"
+            >
+              Reason
+              <span className="ml-0.5 text-danger" aria-hidden="true">
+                *
+              </span>
+            </label>
+            <textarea
+              id="cancel-reason"
+              rows={3}
+              value={cancelReason}
+              onChange={(event) => setCancelReason(event.target.value)}
+              aria-required="true"
+              className="w-full rounded-control border border-input-border bg-surface px-3 py-2 text-body text-foreground transition-colors placeholder:text-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              placeholder="e.g. Flooded outfield — no realistic start window"
+            />
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setCancelIds(null)
+                  setCancelReason('')
+                }}
+              >
+                Back
+              </Button>
+              <Button
+                type="submit"
+                variant="danger"
+                disabled={
+                  cancelReason.trim() === '' || cancelMutation.isPending
+                }
+              >
+                Cancel {cancelIds?.length === 1 ? 'match' : 'matches'}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

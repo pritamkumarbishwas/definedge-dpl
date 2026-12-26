@@ -25,7 +25,8 @@ export function SquadPicker({
   onCaptain: (teamId: string, playerId: string) => void
   onKeeper: (teamId: string, playerId: string) => void
 }) {
-  const rosterFull = squad.xi.length >= 11 && squad.bench.length >= 5
+  const rosterFull = squad.xi.length >= 11 && squad.bench.length >= 4
+  const stillToPick = Math.max(0, 11 - squad.xi.length)
   return (
     <section
       aria-label={`${teamName} squad`}
@@ -36,7 +37,7 @@ export function SquadPicker({
           {teamName}
         </h3>
         <p className="text-caption text-muted" aria-live="polite">
-          XI {squad.xi.length}/11 · Bench {squad.bench.length}/5
+          XI {squad.xi.length}/11 · Bench {squad.bench.length}/4
         </p>
       </header>
 
@@ -50,9 +51,10 @@ export function SquadPicker({
         className="flex flex-col gap-1.5"
         aria-label={`${teamName} starting XI`}
       >
-        {squad.xi.length === 0 ? (
-          <p className="text-caption text-muted">
-            Tap players below to build the batting order.
+        {stillToPick > 0 ? (
+          <p className="text-caption text-muted" aria-live="polite">
+            Pick {stillToPick} more {stillToPick === 1 ? 'player' : 'players'}
+            {squad.xi.length === 0 ? ' to build the batting order.' : '.'}
           </p>
         ) : null}
         <ol className="flex flex-col gap-1.5">

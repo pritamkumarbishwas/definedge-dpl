@@ -140,4 +140,55 @@ describe('ScoringConsolePage', () => {
       ),
     ).toBeInTheDocument()
   })
+
+  it('shows the locked banner for a completed match', async () => {
+    renderPage('match-c3')
+
+    expect(
+      await screen.findByRole(
+        'heading',
+        { name: 'Scoring console' },
+        FIND_TIMEOUT,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(/Locked — scoring is closed for this completed match/),
+    ).toBeInTheDocument()
+  })
+
+  it('selects runs and records with keyboard shortcuts', async () => {
+    const user = userEvent.setup()
+    renderPage('match-m1')
+    await screen.findByRole('button', { name: 'Record ball' }, FIND_TIMEOUT)
+
+    const before = scoreText()
+    const runsGroup = screen.getByRole('group', { name: 'Runs off bat' })
+    await user.keyboard('3')
+    expect(
+      within(runsGroup).getByRole('button', { name: '3', pressed: true }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Record ball' }))
+    expect(
+      await screen.findByText('Ball recorded', {}, FIND_TIMEOUT),
+    ).toBeInTheDocument()
+    expect(scoreText()).toBe(before + 3)
+
+    await user.keyboard('u')
+    expect(
+      await screen.findByText('Last ball undone', {}, FIND_TIMEOUT),
+    ).toBeInTheDocument()
+    expect(scoreText()).toBe(before)
+  })
+
+  it('swaps strike with the s shortcut', async () => {
+    const user = userEvent.setup()
+    renderPage('match-m1')
+    await screen.findByRole('button', { name: 'Record ball' }, FIND_TIMEOUT)
+
+    await user.keyboard('s')
+    expect(
+      await screen.findByText('Strike swapped', {}, FIND_TIMEOUT),
+    ).toBeInTheDocument()
+  })
 })

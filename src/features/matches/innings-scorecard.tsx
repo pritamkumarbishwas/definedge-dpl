@@ -35,6 +35,8 @@ export function InningsScorecard({
   const bowlingHeading = `bowling-${sectionLabel(bowlingTeam.name)}`
   const extrasHeading = `extras-${sectionLabel(team.name)}`
   const fowHeading = `fow-${sectionLabel(team.name)}`
+  const batted = state.batting.filter((batter) => batter.hasBatted)
+  const didNotBat = state.batting.filter((batter) => !batter.hasBatted)
 
   return (
     <div className="flex flex-col gap-6">
@@ -79,7 +81,7 @@ export function InningsScorecard({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {state.batting.map((batter) => (
+            {batted.map((batter) => (
               <TableRow key={batter.playerId}>
                 <TableCell>
                   <span className="font-medium text-foreground">
@@ -95,6 +97,10 @@ export function InningsScorecard({
                   {batter.out && batter.dismissal ? (
                     <span className="block text-caption text-muted">
                       {batter.dismissal.kind} · {batter.dismissal.over} ov
+                    </span>
+                  ) : batter.retiredHurt && !batter.out ? (
+                    <span className="block text-caption text-muted">
+                      retired hurt
                     </span>
                   ) : null}
                 </TableCell>
@@ -117,6 +123,20 @@ export function InningsScorecard({
             ))}
           </TableBody>
         </Table>
+        <p className="text-body text-muted">
+          <span className="font-semibold tabular-nums text-foreground">
+            {team.shortName} {state.runs}/{state.wickets}
+          </span>{' '}
+          ({state.overs} ov, RR {state.runRate.toFixed(2)})
+        </p>
+        {didNotBat.length > 0 ? (
+          <p className="text-caption text-muted">
+            Did not bat:{' '}
+            {didNotBat
+              .map((batter) => playerName(players, batter.playerId))
+              .join(', ')}
+          </p>
+        ) : null}
       </section>
 
       <section aria-labelledby={bowlingHeading} className="flex flex-col gap-2">
@@ -135,6 +155,8 @@ export function InningsScorecard({
               <TableHead className="text-right">R</TableHead>
               <TableHead className="text-right">W</TableHead>
               <TableHead className="text-right">Econ</TableHead>
+              <TableHead className="text-right">Wd</TableHead>
+              <TableHead className="text-right">Nb</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -157,6 +179,12 @@ export function InningsScorecard({
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {bowler.economy.toFixed(2)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {bowler.wides}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {bowler.noBalls}
                 </TableCell>
               </TableRow>
             ))}

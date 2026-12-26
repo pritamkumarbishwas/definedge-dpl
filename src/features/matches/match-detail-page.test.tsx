@@ -30,7 +30,7 @@ function renderPage(matchId: string) {
 }
 
 describe('MatchDetailPage', () => {
-  it('shows the live score, scoring link and seven tabs for a live match', async () => {
+  it('shows the live score, scoring link and eight tabs for a live match', async () => {
     renderPage('match-m1')
 
     expect(
@@ -42,10 +42,11 @@ describe('MatchDetailPage', () => {
     ).toBeInTheDocument()
     for (const label of [
       'Overview',
-      'Squads',
       'Scorecard',
-      'Charts',
       'Commentary',
+      'Squads',
+      'Stats',
+      'Timeline',
       'Audit',
       'Info',
     ]) {
@@ -169,7 +170,7 @@ describe('MatchDetailPage', () => {
     expect(
       within(
         screen.getByRole('region', { name: 'Falcons CC squad' }),
-      ).getByText(/XI \d+\/11 · Bench \d+\/5/),
+      ).getByText(/XI \d+\/11 · Bench \d+\/4/),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: 'Save squads' }),
@@ -197,5 +198,101 @@ describe('MatchDetailPage', () => {
     expect(
       screen.getByRole('link', { name: /Publish result|View result/ }),
     ).toBeInTheDocument()
+  })
+
+  it('shows the expanded scorecard with Wd, Nb columns and totals', async () => {
+    const user = userEvent.setup()
+    renderPage('match-c3')
+    await screen.findByRole(
+      'heading',
+      { name: 'Titans CC vs Lions CC' },
+      FIND_TIMEOUT,
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'Scorecard' }))
+
+    expect(
+      await screen.findByRole('columnheader', { name: 'Wd' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: 'Nb' })).toBeInTheDocument()
+    expect(
+      screen.getAllByText(/\(\d+(\.\d+)? ov, RR \d+\.\d\d\)/).length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('shows the stats tab with partnerships, phases, run rates and extras', async () => {
+    const user = userEvent.setup()
+    renderPage('match-m1')
+    await screen.findByRole(
+      'heading',
+      { name: 'Falcons CC vs Titans CC' },
+      FIND_TIMEOUT,
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'Stats' }))
+
+    expect(
+      await screen.findByRole('heading', { name: 'Runs per over' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: 'Worm (cumulative runs)' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: 'Powerplay & death overs' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: 'Run-rate comparison' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: 'Partnerships' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getAllByRole('heading', { name: /^Extras · / }).length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('shows ball-by-ball commentary with filters', async () => {
+    const user = userEvent.setup()
+    renderPage('match-m1')
+    await screen.findByRole(
+      'heading',
+      { name: 'Falcons CC vs Titans CC' },
+      FIND_TIMEOUT,
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'Commentary' }))
+
+    const filters = await screen.findByRole('tablist', {
+      name: 'Commentary filters',
+    })
+    for (const label of ['All', 'Boundaries', 'Wickets', 'Overs']) {
+      expect(
+        within(filters).getByRole('tab', { name: label }),
+      ).toBeInTheDocument()
+    }
+    const feed = screen.getByRole('list', { name: 'Commentary feed' })
+    expect(within(feed).getAllByRole('listitem').length).toBeGreaterThan(0)
+
+    await user.click(within(filters).getByRole('tab', { name: 'Overs' }))
+    expect(
+      (await screen.findAllByRole('region', { name: /over digest/ })).length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('shows the timeline with match events', async () => {
+    const user = userEvent.setup()
+    renderPage('match-m1')
+    await screen.findByRole(
+      'heading',
+      { name: 'Falcons CC vs Titans CC' },
+      FIND_TIMEOUT,
+    )
+
+    await user.click(screen.getByRole('tab', { name: 'Timeline' }))
+
+    expect(
+      await screen.findByText('Match start', {}, FIND_TIMEOUT),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Toss')).toBeInTheDocument()
   })
 })

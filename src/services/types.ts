@@ -1,6 +1,7 @@
 import type { InningsState, NextBallContext } from '@/engine'
 import type {
   ActivityLogEntry,
+  BallEvent,
   ClaimStatus,
   ExtraType,
   Id,
@@ -188,6 +189,11 @@ export interface MatchFilters {
   format?: MatchFormat
   teamId?: Id
   tournamentId?: Id
+  venueId?: Id
+  scorerUserId?: Id
+  /** Inclusive "YYYY-MM-DD" bounds on the match date. */
+  dateFrom?: string
+  dateTo?: string
   /** Month key "YYYY-MM" for the calendar view. */
   month?: string
   /** Free text against team names, venue and tournament. */
@@ -207,6 +213,8 @@ export interface MatchListItem {
   result?: MatchResult
   /** Deliveries recorded offline or pending sync. */
   unsyncedBalls: number
+  /** Resolved display names of the assigned scorers. */
+  scorerNames: string[]
   scoringState: ScoringState
 }
 
@@ -248,6 +256,8 @@ export interface MatchDetail {
   result?: MatchResult
   events: MatchEvent[]
   audit: MatchAuditEntry[]
+  /** Every delivery of the match, oldest first, voided balls included. */
+  ballEvents: BallEvent[]
   /** Every player referenced by the squad, for name/role lookups. */
   players: Player[]
   /** Every user referenced as an official or scorer. */
@@ -259,7 +269,7 @@ export interface XvInput {
   teamId: Id
   /** Exactly 11 entries in batting order. */
   xi: Array<{ playerId: Id; isCaptain?: boolean; isKeeper?: boolean }>
-  /** Bench players, up to 5. */
+  /** Bench players, up to 4. */
   substitutes?: Array<{ playerId: Id }>
 }
 

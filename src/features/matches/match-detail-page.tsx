@@ -42,6 +42,7 @@ import type {
 
 import { InningsScorecard } from './innings-scorecard'
 import { MatchCharts } from './match-charts'
+import { BallCommentary } from './match-commentary'
 import { SquadPicker } from './squad-picker'
 import {
   emptySquad,
@@ -52,10 +53,11 @@ import {
 
 const TABS = [
   { value: 'overview', label: 'Overview' },
-  { value: 'squads', label: 'Squads' },
   { value: 'scorecard', label: 'Scorecard' },
-  { value: 'charts', label: 'Charts' },
   { value: 'commentary', label: 'Commentary' },
+  { value: 'squads', label: 'Squads' },
+  { value: 'stats', label: 'Stats' },
+  { value: 'timeline', label: 'Timeline' },
   { value: 'audit', label: 'Audit' },
   { value: 'info', label: 'Info' },
 ] as const
@@ -144,7 +146,7 @@ function SquadCard({
           {team.name}
         </h3>
         <p className="text-caption text-muted">
-          XI {xi.length}/11 · Bench {bench.length}/5
+          XI {xi.length}/11 · Bench {bench.length}/4
         </p>
       </header>
       {xi.length === 0 ? (
@@ -265,10 +267,10 @@ function ReasonDialog({
 }
 
 /**
- * Match detail with seven tabs: overview, squads, scorecard, charts,
- * commentary, audit and info. Lifecycle actions (start, finalize, toss,
- * cancel, abandon, duplicate, archive) live here; scoring and result
- * publishing have their own routes.
+ * Match detail with eight tabs: overview, scorecard, ball-by-ball
+ * commentary, squads, stats, timeline, audit and info. Lifecycle actions
+ * (start, finalize, toss, cancel, abandon, duplicate, archive) live here;
+ * scoring and result publishing have their own routes.
  */
 export function MatchDetailPage() {
   const { matchId } = useParams<{ matchId: string }>()
@@ -557,7 +559,7 @@ function MatchDetailView({
         next.bench = next.bench.filter((id) => id !== playerId)
       } else if (next.xi.length < 11) {
         next.xi.push(playerId)
-      } else if (next.bench.length < 5) {
+      } else if (next.bench.length < 4) {
         next.bench.push(playerId)
       } else {
         return prev
@@ -980,18 +982,30 @@ function MatchDetailView({
         )
       ) : null}
 
-      {tab === 'charts' ? (
+      {tab === 'stats' ? (
         hasOverData ? (
-          <MatchCharts innings={innings} />
+          <MatchCharts
+            innings={innings}
+            players={detail.players}
+            powerplayOvers={match.powerplayOvers ?? undefined}
+          />
         ) : (
           <EmptyState
-            title="No chart data yet"
-            description="Charts appear once overs have been bowled."
+            title="No stats yet"
+            description="Stats appear once overs have been bowled."
           />
         )
       ) : null}
 
       {tab === 'commentary' ? (
+        <BallCommentary
+          ballEvents={detail.ballEvents}
+          innings={innings}
+          players={detail.players}
+        />
+      ) : null}
+
+      {tab === 'timeline' ? (
         detail.events.length > 0 ? (
           <ul className="flex flex-col gap-2">
             {detail.events.map((event) => (
@@ -1013,8 +1027,8 @@ function MatchDetailView({
           </ul>
         ) : (
           <EmptyState
-            title="No commentary yet"
-            description="Match events will appear here as the game unfolds."
+            title="No timeline yet"
+            description="Toss, interruptions, innings changes and reviews appear here as the match unfolds."
           />
         )
       ) : null}

@@ -1,9 +1,18 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 
 import { Providers } from '@/app/providers'
+import { store } from '@/services/demo/store'
 
 import { MatchResultPage } from './match-result-page'
 
@@ -15,6 +24,16 @@ beforeAll(() => {
   Element.prototype.releasePointerCapture = () => undefined
   Element.prototype.hasPointerCapture = () => false
   Element.prototype.scrollIntoView = () => undefined
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+beforeEach(() => {
+  // Republishing and other mutations persist in the demo store; reseed per test.
+  window.localStorage.clear()
+  store.reset()
 })
 
 function renderPage(matchId: string) {
@@ -114,5 +133,21 @@ describe('MatchResultPage', () => {
     expect(
       screen.getByRole('link', { name: 'Open scoring console' }),
     ).toBeInTheDocument()
+  })
+
+  it('offers print and ball correction on the published summary', async () => {
+    const user = userEvent.setup()
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {})
+    renderPage('match-c3')
+
+    expect(
+      await screen.findByText('Titans CC won by 15 runs', {}, FIND_TIMEOUT),
+    ).toBeInTheDocument()
+
+    const correction = screen.getByRole('link', { name: 'Correct a ball' })
+    expect(correction).toHaveAttribute('href', '/app/matches/match-c3/score')
+
+    await user.click(screen.getByRole('button', { name: 'Print / Save PDF' }))
+    expect(printSpy).toHaveBeenCalled()
   })
 })

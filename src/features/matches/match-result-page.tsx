@@ -233,6 +233,7 @@ export function MatchResultPage() {
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
       <Link
         to={`/app/matches/${matchId ?? ''}`}
+        data-no-print
         className={cn(
           buttonVariants({ variant: 'ghost', size: 'sm' }),
           '-ml-2 self-start',
@@ -324,9 +325,18 @@ export function MatchResultPage() {
                   Followers were notified about this result.
                 </p>
               ) : null}
-              <div>
+              <div className="flex flex-wrap items-center gap-2" data-no-print>
                 <Button variant="outline" onClick={() => setAmending(true)}>
                   Amend result
+                </Button>
+                <Link
+                  to={`/app/matches/${detail.match.id}/score`}
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                >
+                  Correct a ball
+                </Link>
+                <Button variant="outline" onClick={() => window.print()}>
+                  Print / Save PDF
                 </Button>
               </div>
             </CardContent>

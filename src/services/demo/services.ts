@@ -793,6 +793,7 @@ function toListItem(match: Match): MatchListItem {
     scores: matchScores(match),
     result: computeMatchResult(match, entries, teamName),
     unsyncedBalls: unsyncedBallCount(match.id),
+    scorerNames: match.scorerUserIds.map((id) => userNameFor(data, id)),
     scoringState: scoringStateFor(data, match),
   }
 }
@@ -855,6 +856,18 @@ function toDetail(match: Match): MatchDetail {
     .filter((entry) => entry.innings.kind === 'innings')
     .map((entry) => ({ innings: entry.innings, state: entry.state }))
 
+  const battingOrderOf = new Map(
+    innings.map((entry) => [entry.innings.id, entry.innings.battingOrder]),
+  )
+  const ballEvents = matchBallEventsFor(data, match.id)
+    .slice()
+    .sort((a, b) => {
+      const inningsOrder =
+        (battingOrderOf.get(a.inningsId) ?? 0) -
+        (battingOrderOf.get(b.inningsId) ?? 0)
+      return inningsOrder || a.over - b.over || a.ballInOver - b.ballInOver
+    })
+
   return {
     match,
     teamA: requireTeam(match.teamAId),
@@ -872,6 +885,7 @@ function toDetail(match: Match): MatchDetail {
     audit: data.matchAudit
       .filter((entry) => entry.matchId === match.id)
       .sort((a, b) => b.at.localeCompare(a.at)),
+    ballEvents,
     players: data.players.filter((player) => playerIds.has(player.id)),
     officials: [...officialIds]
       .map((id): OrgUser | undefined => {
@@ -957,9 +971,9 @@ function validateXv(xv: XvInput): void {
       'validation',
     )
   }
-  if ((xv.substitutes?.length ?? 0) > 5) {
+  if ((xv.substitutes?.length ?? 0) > 4) {
     throw new ServiceError(
-      `${team.name} can carry at most five substitutes.`,
+      `${team.name} can carry at most four substitutes.`,
       'validation',
     )
   }
@@ -1217,6 +1231,10 @@ function createMatches(): MatchesApi {
         const month = filters?.month
         const teamId = filters?.teamId
         const tournamentId = filters?.tournamentId
+        const venueId = filters?.venueId
+        const scorerUserId = filters?.scorerUserId
+        const dateFrom = filters?.dateFrom
+        const dateTo = filters?.dateTo
         const status = filters?.status
         const format = filters?.format
         const search = filters?.search?.trim().toLowerCase()
@@ -1253,6 +1271,18 @@ function createMatches(): MatchesApi {
 
         if (status) rows = rows.filter((match) => match.status === status)
         if (format) rows = rows.filter((match) => match.format === format)
+        if (venueId) {
+          rows = rows.filter((match) => match.venueId === venueId)
+        }
+        if (scorerUserId) {
+          rows = rows.filter((match) =>
+            match.scorerUserIds.includes(scorerUserId),
+          )
+        }
+        if (dateFrom) {
+          rows = rows.filter((match) => match.date >= dateFrom)
+        }
+        if (dateTo) rows = rows.filter((match) => match.date <= dateTo)
         if (teamId) {
           rows = rows.filter(
             (match) => match.teamAId === teamId || match.teamBId === teamId,

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
 import { Badge } from '@/components/ui/badge'
@@ -23,7 +23,7 @@ import { useToast } from '@/components/ui/toast'
 import { useAuth } from '@/features/auth/auth-context'
 import { StatusBadge } from '@/features/public/match-card'
 import { cn } from '@/lib/utils'
-import { getServices, type ScoringContext } from '@/services'
+import { getServices, type ScoringContext, type ScoringState } from '@/services'
 import type { ExtraType, WicketKind } from '@/types/domain'
 
 const RUN_OPTIONS = [0, 1, 2, 3, 4, 5, 6]
@@ -158,6 +158,14 @@ export function ScoringConsolePage() {
     nextBall?.bowlerId ||
     ''
   const inningsComplete = state?.isComplete ?? false
+  const scoringState: ScoringState =
+    match?.status !== 'live'
+      ? 'locked'
+      : (match?.scorerUserIds.length ?? 0) === 0
+        ? 'no-scorer'
+        : (ctx?.unsyncedBalls ?? 0) > 0
+          ? 'offline'
+          : 'scoring'
   const battingTeam = detail?.innings.find(
     (entry) => entry.innings.id === ctx?.inningsId,
   )?.team
@@ -348,6 +356,50 @@ export function ScoringConsolePage() {
     syncMutation.isPending ||
     superOverMutation.isPending
 
+  // Destructured so the keyboard effect can depend on stable references.
+  const undoLastBall = undoMutation.mutate
+  const swapStrike = swapMutation.mutate
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if (document.querySelector('[role="dialog"]')) return
+      if (event.key >= '0' && event.key <= '6') {
+        if (!extraType && !busy) setRuns(Number(event.key))
+        return
+      }
+      if (busy) return
+      const key = event.key.toLowerCase()
+      if (key === 'u') {
+        const nothingToUndo =
+          !state || (state.balls === 0 && state.currentOver.length === 0)
+        if (!nothingToUndo) undoLastBall()
+      } else if (key === 's') {
+        if (!inningsComplete && nextBall) swapStrike()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    busy,
+    extraType,
+    inningsComplete,
+    nextBall,
+    state,
+    undoLastBall,
+    swapStrike,
+  ])
+
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
       <Link
@@ -434,6 +486,33 @@ export function ScoringConsolePage() {
                   >
                     Sync now
                   </Button>
+                </div>
+              ) : null}
+
+              {scoringState === 'locked' ? (
+                <div className="rounded-control border border-border bg-divider px-3 py-2">
+                  <p className="text-caption font-medium text-foreground">
+                    {match.status === 'completed'
+                      ? 'Locked — scoring is closed for this completed match. Ball corrections remain available.'
+                      : 'Locked — an innings break is in progress. Scoring resumes with the next innings.'}
+                  </p>
+                </div>
+              ) : null}
+
+              {scoringState === 'no-scorer' ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-control border border-warning/40 bg-warning/10 px-3 py-2">
+                  <p className="text-caption font-medium text-foreground">
+                    Needs review — no scorer is assigned to this match.
+                  </p>
+                  <Link
+                    to="/app/matches"
+                    className={buttonVariants({
+                      variant: 'outline',
+                      size: 'sm',
+                    })}
+                  >
+                    Assign scorers
+                  </Link>
                 </div>
               ) : null}
 
@@ -825,6 +904,10 @@ export function ScoringConsolePage() {
                   {undoMutation.isPending ? 'Undoing…' : 'Undo last ball'}
                 </Button>
               </div>
+
+              <p className="text-caption text-muted">
+                Shortcuts: 0–6 select runs · U undo last ball · S swap strike
+              </p>
             </CardContent>
           </Card>
 

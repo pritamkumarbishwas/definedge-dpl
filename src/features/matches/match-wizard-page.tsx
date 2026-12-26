@@ -1,11 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { RadioGroup } from '@/components/ui/radio-group'
 import { Select } from '@/components/ui/select'
@@ -13,8 +21,8 @@ import { useToast } from '@/components/ui/toast'
 import { useTimeZone } from '@/features/settings/settings-context'
 import { DEFAULT_TIMEZONE, isValidTimeZone, todayInTimeZone } from '@/lib/date'
 import { cn } from '@/lib/utils'
-import { getServices, type MatchDraftInput } from '@/services'
-import type { MatchFormat, MatchStage } from '@/types/domain'
+import { getServices, type MatchDraftInput, type VenueInput } from '@/services'
+import type { MatchFormat, MatchStage, Player } from '@/types/domain'
 
 import { SquadPicker } from './squad-picker'
 import { emptySquad, toXv, type SquadMap, type TeamSquad } from './squad-utils'
@@ -24,6 +32,7 @@ const STEPS = [
   { id: 'venue', label: 'Venue & format' },
   { id: 'rules', label: 'Rules & officials' },
   { id: 'squads', label: 'Squads' },
+  { id: 'review', label: 'Review' },
 ] as const
 
 const STAGES: MatchStage[] = [
@@ -242,9 +251,9 @@ function buildInput(state: WizardState, squads: SquadMap): MatchDraftInput {
 }
 
 /**
- * Four-step wizard for scheduling a new match: fixture, venue & format,
- * rules & officials, and squads. Saves a draft or creates and finalises the
- * fixture in one go.
+ * Five-step wizard for scheduling a new match: fixture, venue & format,
+ * rules & officials, squads, and a review summary. Saves a draft at any
+ * step or creates and finalises the fixture in one go.
  */
 export function MatchWizardPage() {
   const navigate = useNavigate()
@@ -258,6 +267,10 @@ export function MatchWizardPage() {
   )
   const [squads, setSquads] = useState<SquadMap>({})
   const [errors, setErrors] = useState<Errors>({})
+  const [venueDialogOpen, setVenueDialogOpen] = useState(false)
+  const [venueName, setVenueName] = useState('')
+  const [venueCity, setVenueCity] = useState('')
+  const [venueError, setVenueError] = useState<string>()
 
   const patch = (partial: Partial<WizardState>) =>
     setState((prev) => ({ ...prev, ...partial }))
@@ -291,6 +304,37 @@ export function MatchWizardPage() {
 
   const teamName = (teamId: string) =>
     teams?.find((team) => team.id === teamId)?.name ?? 'Team'
+
+  const tournamentLabel = (tournamentId: string) =>
+    tournamentId
+      ? (tournaments?.find((t) => t.id === tournamentId)?.name ?? '—')
+      : 'Not part of a tournament'
+
+  const venueLabel = (venueId: string) => {
+    const venue = venues?.find((entry) => entry.id === venueId)
+    if (!venue) return '—'
+    return venue.city ? `${venue.name}, ${venue.city}` : venue.name
+  }
+
+  const userLabel = (userId: string) =>
+    userId ? (users?.find((user) => user.id === userId)?.name ?? '—') : '—'
+
+  const squadSummary = (
+    squad: TeamSquad,
+    roster: Player[] | undefined,
+  ): string => {
+    if (squad.xi.length !== 11) {
+      return `Incomplete — ${squad.xi.length}/11 selected.`
+    }
+    const nameOf = (playerId: string) =>
+      roster?.find((player) => player.id === playerId)?.name ?? playerId
+    const parts = [
+      `Bench ${squad.bench.length}`,
+      squad.captainId ? `Captain: ${nameOf(squad.captainId)}` : null,
+      squad.keeperId ? `Keeper: ${nameOf(squad.keeperId)}` : null,
+    ].filter(Boolean)
+    return `XI 11/11 · ${parts.join(' · ')}`
+  }
 
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['matches'] })
@@ -342,10 +386,45 @@ export function MatchWizardPage() {
     },
   })
 
-  const busy = saveDraftMutation.isPending || createFinalMutation.isPending
+  const createVenueMutation = useMutation({
+    mutationFn: (input: VenueInput) => getServices().venues.create(input),
+    onSuccess: (venue) => {
+      void queryClient.invalidateQueries({ queryKey: ['venues'] })
+      patch({ venueId: venue.id })
+      setVenueError(undefined)
+      setVenueDialogOpen(false)
+      setVenueName('')
+      setVenueCity('')
+    },
+    onError: (err) => {
+      setVenueError(err instanceof Error ? err.message : 'Could not add venue.')
+    },
+  })
+
+  const handleCreateVenue = () => {
+    const name = venueName.trim()
+    if (!name) {
+      setVenueError('Give the venue a name.')
+      return
+    }
+    createVenueMutation.mutate({
+      name,
+      city: venueCity.trim() || undefined,
+    })
+  }
+
+  const busy =
+    saveDraftMutation.isPending ||
+    createFinalMutation.isPending ||
+    createVenueMutation.isPending
 
   const handleNext = () => {
-    const validators = [validateFixture, validateVenueFormat, validateRules]
+    const validators: Array<(wizardState: WizardState) => Errors> = [
+      validateFixture,
+      validateVenueFormat,
+      validateRules,
+      () => validateSquads(squads, state.teamAId, state.teamBId),
+    ]
     const validate = validators[step]
     if (!validate) return
     const nextErrors = validate(state)
@@ -412,7 +491,7 @@ export function MatchWizardPage() {
         next.bench = next.bench.filter((id) => id !== playerId)
       } else if (next.xi.length < 11) {
         next.xi.push(playerId)
-      } else if (next.bench.length < 5) {
+      } else if (next.bench.length < 4) {
         next.bench.push(playerId)
       } else {
         return prev
@@ -493,7 +572,7 @@ export function MatchWizardPage() {
       <header>
         <h1 className="text-title font-semibold text-foreground">New match</h1>
         <p className="mt-1 text-body text-muted">
-          Schedule a fixture in four steps.
+          Schedule a fixture in five steps.
         </p>
       </header>
 
@@ -611,14 +690,28 @@ export function MatchWizardPage() {
 
           {STEPS[step].id === 'venue' ? (
             <div className="grid gap-4 sm:grid-cols-2">
-              <Select
-                label="Venue"
-                isRequired
-                value={state.venueId}
-                onValueChange={(value) => patch({ venueId: value })}
-                options={venueOptions}
-                error={errors.venueId}
-              />
+              <div className="flex flex-col gap-2">
+                <Select
+                  label="Venue"
+                  isRequired
+                  value={state.venueId}
+                  onValueChange={(value) => patch({ venueId: value })}
+                  options={venueOptions}
+                  error={errors.venueId}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="self-start"
+                  onClick={() => {
+                    setVenueError(undefined)
+                    setVenueDialogOpen(true)
+                  }}
+                >
+                  + Add venue
+                </Button>
+              </div>
               <Select
                 label="Format"
                 value={state.format}
@@ -876,7 +969,7 @@ export function MatchWizardPage() {
           {STEPS[step].id === 'squads' ? (
             <div className="flex flex-col gap-4">
               <p className="text-caption text-muted">
-                Build both XIs in batting order, then add up to five bench
+                Build both XIs in batting order, then add up to four bench
                 players per side. Drafts can be saved before squads are
                 complete.
               </p>
@@ -904,8 +997,176 @@ export function MatchWizardPage() {
               </div>
             </div>
           ) : null}
+          {STEPS[step].id === 'review' ? (
+            <div className="flex flex-col gap-5">
+              <p className="text-caption text-muted">
+                Check the details below, then create the match or save it as a
+                draft.
+              </p>
+              <ReviewSection title="Fixture">
+                <ReviewItem
+                  label="Tournament"
+                  value={tournamentLabel(state.tournamentId)}
+                />
+                <ReviewItem label="Stage" value={state.stage} />
+                <ReviewItem label="Round" value={state.round || '—'} />
+                <ReviewItem
+                  label="Teams"
+                  value={`${teamName(state.teamAId)} vs ${teamName(state.teamBId)}`}
+                />
+                <ReviewItem
+                  label="Date & start"
+                  value={`${state.date} · ${state.startTime}`}
+                />
+                <ReviewItem label="Timezone" value={state.timezone} />
+              </ReviewSection>
+              <ReviewSection title="Venue & format">
+                <ReviewItem label="Venue" value={venueLabel(state.venueId)} />
+                <ReviewItem label="Format" value={state.format} />
+                <ReviewItem
+                  label="Overs per innings"
+                  value={
+                    state.oversPerInnings === ''
+                      ? 'Unlimited'
+                      : state.oversPerInnings
+                  }
+                />
+                <ReviewItem label="Balls per over" value={state.ballsPerOver} />
+                <ReviewItem
+                  label="Max overs per bowler"
+                  value={
+                    state.maxOversPerBowler === ''
+                      ? 'Default (one fifth)'
+                      : state.maxOversPerBowler
+                  }
+                />
+                <ReviewItem
+                  label="Powerplay"
+                  value={
+                    state.powerplayOvers === ''
+                      ? 'None'
+                      : `${state.powerplayOvers} overs`
+                  }
+                />
+                <ReviewItem
+                  label="Innings per side"
+                  value={state.inningsPerSide === '2' ? 'Two (chase)' : 'One'}
+                />
+                {state.pitchNotes ? (
+                  <ReviewItem label="Pitch notes" value={state.pitchNotes} />
+                ) : null}
+              </ReviewSection>
+              <ReviewSection title="Rules & officials">
+                <ReviewItem
+                  label="Rules"
+                  value={
+                    [
+                      state.dlsEnabled ? 'DLS' : null,
+                      state.superOverEnabled ? 'Super over' : null,
+                      state.freeHitOnNoBall ? 'Free hit' : null,
+                      state.wideBallReBowl ? 'Wide re-bowl' : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'None'
+                  }
+                />
+                <ReviewItem
+                  label="Umpire 1"
+                  value={userLabel(state.umpire1Id)}
+                />
+                <ReviewItem
+                  label="Umpire 2"
+                  value={userLabel(state.umpire2Id)}
+                />
+                <ReviewItem
+                  label="Third umpire"
+                  value={userLabel(state.thirdUmpireId)}
+                />
+                <ReviewItem
+                  label="Match referee"
+                  value={userLabel(state.matchRefereeId)}
+                />
+                <ReviewItem
+                  label="Scorers"
+                  value={
+                    state.scorerUserIds.length > 0
+                      ? state.scorerUserIds.map(userLabel).join(', ')
+                      : '—'
+                  }
+                />
+                <ReviewItem
+                  label="Visibility"
+                  value={state.visibility === 'public' ? 'Public' : 'Private'}
+                />
+                <ReviewItem
+                  label="Notify followers"
+                  value={state.notifyFollowers ? 'Yes' : 'No'}
+                />
+              </ReviewSection>
+              <ReviewSection title="Squads">
+                <ReviewItem
+                  label={teamName(state.teamAId)}
+                  value={squadSummary(squadA, rosterA)}
+                />
+                <ReviewItem
+                  label={teamName(state.teamBId)}
+                  value={squadSummary(squadB, rosterB)}
+                />
+              </ReviewSection>
+              {state.notes ? (
+                <ReviewSection title="Notes">
+                  <ReviewItem label="Notes" value={state.notes} />
+                </ReviewSection>
+              ) : null}
+            </div>
+          ) : null}
         </CardContent>
       </Card>
+
+      <Dialog open={venueDialogOpen} onOpenChange={setVenueDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add venue</DialogTitle>
+            <DialogDescription>
+              Create a new venue and select it for this match.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="mt-4 flex flex-col gap-4"
+            onSubmit={(event) => {
+              event.preventDefault()
+              handleCreateVenue()
+            }}
+          >
+            <Input
+              label="Venue name"
+              isRequired
+              placeholder="e.g. North Oval"
+              value={venueName}
+              onChange={(event) => setVenueName(event.target.value)}
+              error={venueError}
+            />
+            <Input
+              label="City"
+              placeholder="e.g. Metro City"
+              value={venueCity}
+              onChange={(event) => setVenueCity(event.target.value)}
+            />
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setVenueDialogOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={busy}>
+                Add venue
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button variant="ghost" onClick={() => navigate('/app/matches')}>
@@ -923,27 +1184,53 @@ export function MatchWizardPage() {
             <ChevronLeft className="size-4" aria-hidden="true" />
             Back
           </Button>
+          <Button
+            variant="outline"
+            onClick={() => handleSubmit('draft')}
+            disabled={busy}
+          >
+            Save as draft
+          </Button>
           {step < STEPS.length - 1 ? (
             <Button onClick={handleNext} disabled={busy}>
               Next
               <ChevronRight className="size-4" aria-hidden="true" />
             </Button>
           ) : (
-            <>
-              <Button
-                variant="outline"
-                onClick={() => handleSubmit('draft')}
-                disabled={busy}
-              >
-                Save as draft
-              </Button>
-              <Button onClick={() => handleSubmit('finalize')} disabled={busy}>
-                Create match
-              </Button>
-            </>
+            <Button onClick={() => handleSubmit('finalize')} disabled={busy}>
+              Create match
+            </Button>
           )}
         </div>
       </div>
+    </div>
+  )
+}
+
+function ReviewSection({
+  title,
+  children,
+}: {
+  title: string
+  children: ReactNode
+}) {
+  return (
+    <section className="flex flex-col gap-2.5">
+      <h2 className="text-section-title font-semibold text-foreground">
+        {title}
+      </h2>
+      <dl className="grid gap-x-6 gap-y-2.5 sm:grid-cols-2">{children}</dl>
+    </section>
+  )
+}
+
+function ReviewItem({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex min-w-0 flex-col">
+      <dt className="text-caption text-muted">{label}</dt>
+      <dd className="truncate text-body text-foreground" title={value}>
+        {value}
+      </dd>
     </div>
   )
 }
