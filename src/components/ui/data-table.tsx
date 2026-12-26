@@ -9,6 +9,7 @@ import {
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Menu, type MenuItem } from '@/components/ui/menu'
 import {
@@ -40,12 +41,25 @@ export interface DataTableRowActions {
   items: MenuItem[]
 }
 
+/**
+ * Row selection state, owned by the caller so bulk actions can survive
+ * pagination, search and refetches.
+ */
+export interface DataTableSelection<T> {
+  selectedIds: string[]
+  onChange: (ids: string[]) => void
+  /** Accessible name for each row checkbox, e.g. "Select Titans CC vs Falcons CC". */
+  rowLabel: (row: T) => string
+}
+
 export interface DataTableProps<T> {
   columns: Array<DataTableColumn<T>>
   rows: T[]
   getRowId: (row: T) => string
   /** Optional trailing actions column rendered as a menu. */
   actions?: (row: T) => DataTableRowActions
+  /** Enables the leading checkbox column when provided. */
+  selection?: DataTableSelection<T>
   /** Accessors used by the built-in search box; omit to hide it. */
   searchAccessors?: Array<(row: T) => string>
   searchPlaceholder?: string
@@ -76,6 +90,7 @@ export function DataTable<T>({
   rows,
   getRowId,
   actions,
+  selection,
   searchAccessors,
   searchPlaceholder = 'Search…',
   toolbar,
@@ -126,6 +141,42 @@ export function DataTable<T>({
       ),
     )
   }, [sorted, search, searchAccessors])
+
+  const selectedSet = useMemo(
+    () => new Set(selection?.selectedIds ?? []),
+    [selection?.selectedIds],
+  )
+  const filteredIds = useMemo(
+    () => filtered.map(getRowId),
+    [filtered, getRowId],
+  )
+  const allFilteredSelected =
+    filteredIds.length > 0 && filteredIds.every((id) => selectedSet.has(id))
+  const someFilteredSelected = filteredIds.some((id) => selectedSet.has(id))
+
+  const toggleSelectAll = () => {
+    if (!selection) return
+    if (allFilteredSelected) {
+      const removing = new Set(filteredIds)
+      selection.onChange(
+        selection.selectedIds.filter((id) => !removing.has(id)),
+      )
+    } else {
+      const merged = new Set(selection.selectedIds)
+      for (const id of filteredIds) merged.add(id)
+      selection.onChange([...merged])
+    }
+  }
+
+  const toggleRow = (rowId: string, checked: boolean) => {
+    if (!selection) return
+    if (checked) {
+      if (!selectedSet.has(rowId))
+        selection.onChange([...selection.selectedIds, rowId])
+    } else {
+      selection.onChange(selection.selectedIds.filter((id) => id !== rowId))
+    }
+  }
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
   const currentPage = Math.min(page, pageCount)
@@ -183,6 +234,21 @@ export function DataTable<T>({
         </caption>
         <TableHeader>
           <TableRow>
+            {selection ? (
+              <TableHead className="w-10">
+                <Checkbox
+                  checked={
+                    allFilteredSelected
+                      ? true
+                      : someFilteredSelected
+                        ? 'indeterminate'
+                        : false
+                  }
+                  onCheckedChange={toggleSelectAll}
+                  ariaLabel="Select all rows"
+                />
+              </TableHead>
+            ) : null}
             {columns.map((column) => {
               const isSorted = sort?.key === column.key
               const ariaSort = !isSorted
@@ -240,6 +306,17 @@ export function DataTable<T>({
             const rowActions = actions?.(row)
             return (
               <TableRow key={rowId}>
+                {selection ? (
+                  <TableCell className="w-10 align-middle">
+                    <Checkbox
+                      checked={selectedSet.has(rowId)}
+                      onCheckedChange={(checked) =>
+                        toggleRow(rowId, checked === true)
+                      }
+                      ariaLabel={selection.rowLabel(row)}
+                    />
+                  </TableCell>
+                ) : null}
                 {columns.map((column) => (
                   <TableCell
                     key={column.key}

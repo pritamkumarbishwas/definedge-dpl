@@ -13,6 +13,8 @@ export interface CheckboxProps {
   className?: string
   name?: string
   id?: string
+  /** Accessible name for bare checkboxes (no visible label), e.g. table rows. */
+  ariaLabel?: string
 }
 
 export function Checkbox({
@@ -24,6 +26,7 @@ export function Checkbox({
   className,
   name,
   id,
+  ariaLabel,
 }: CheckboxProps) {
   const generatedId = useId()
   const checkboxId = id ?? generatedId
@@ -36,6 +39,7 @@ export function Checkbox({
         checked={checked}
         onCheckedChange={onCheckedChange}
         disabled={disabled}
+        aria-label={ariaLabel}
         className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md border border-input-border bg-surface transition-colors data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary disabled:cursor-not-allowed disabled:opacity-50"
       >
         <CheckboxPrimitive.Indicator className="flex items-center justify-center text-primary-foreground">

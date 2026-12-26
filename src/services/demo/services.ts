@@ -905,10 +905,13 @@ function requireVenue(venueId: Id): Venue {
 
 /** Generate a unique public slug from the two teams and the match date. */
 function generatePublicSlug(teamAId: Id, teamBId: Id, date: string): string {
-  const shortOf = (teamId: Id) => requireTeam(teamId).shortName.toLowerCase()
+  const slugOf = (teamId: Id) =>
+    (requireTeam(teamId).name.split(/\s+/)[0] ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
   const [, month, day] = date.split('-')
   const monthName = MONTH_NAMES[Number(month) - 1] ?? 'xxx'
-  const base = `${shortOf(teamAId)}-vs-${shortOf(teamBId)}-${day}-${monthName}`
+  const base = `${slugOf(teamAId)}-vs-${slugOf(teamBId)}-${day}-${monthName}`
   const existing = new Set(store.get().matches.map((m) => m.publicSlug))
   if (!existing.has(base)) return base
   let suffix = 2

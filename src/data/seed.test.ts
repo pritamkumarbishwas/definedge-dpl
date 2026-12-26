@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { reduce } from '@/engine'
 import { zonedWallTimeToIso } from '@/lib/date'
+import type { MatchAuditKind } from '@/types/domain'
 import { createSeedData } from '@/data/seed'
 
 const seed = createSeedData()
@@ -222,7 +223,7 @@ describe('super-over, abandonment and toss seeds', () => {
 describe('match audit seed', () => {
   it('covers every audit kind the demo exercises', () => {
     const kinds = new Set(seed.matchAudit.map((entry) => entry.kind))
-    for (const kind of [
+    const required: MatchAuditKind[] = [
       'match-created',
       'scorer-assigned',
       'toss-recorded',
@@ -230,8 +231,9 @@ describe('match audit seed', () => {
       'result-published',
       'ball-voided',
       'ball-edited',
-    ]) {
-      expect(kinds.has(kind as typeof kind)).toBe(true)
+    ]
+    for (const kind of required) {
+      expect(kinds.has(kind)).toBe(true)
     }
     // Every match carries at least its creation entry.
     for (const match of seed.matches) {

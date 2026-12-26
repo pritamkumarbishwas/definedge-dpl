@@ -1,6 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { useState } from 'react'
+import { describe, expect, it, vi } from 'vitest'
 
 import { DataTable, type DataTableColumn } from './data-table'
 
@@ -146,5 +147,109 @@ describe('DataTable', () => {
     await user.click(next)
     expect(bodyRows(getTable())).toEqual([['Eshan', '20']])
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  })
+})
+
+interface SelectionHarnessProps {
+  initialSelectedIds?: string[]
+  onChange?: (ids: string[]) => void
+}
+
+function SelectionHarness({
+  initialSelectedIds = [],
+  onChange,
+}: SelectionHarnessProps) {
+  const [selectedIds, setSelectedIds] = useState<string[]>(initialSelectedIds)
+  return (
+    <DataTable
+      label="People"
+      rows={people}
+      columns={columns}
+      getRowId={(row) => row.id}
+      searchAccessors={[(row) => row.name]}
+      searchPlaceholder="Search people"
+      pageSizeOptions={[2, 10]}
+      defaultPageSize={2}
+      selection={{
+        selectedIds,
+        onChange: (ids) => {
+          setSelectedIds(ids)
+          onChange?.(ids)
+        },
+        rowLabel: (row) => `Select ${row.name}`,
+      }}
+    />
+  )
+}
+
+describe('DataTable selection', () => {
+  it('renders a checkbox per visible row plus a select-all control', () => {
+    render(<SelectionHarness />)
+    const checkboxes = screen.getAllByRole('checkbox')
+    expect(checkboxes).toHaveLength(3)
+    expect(
+      within(getTable()).getByRole('checkbox', { name: 'Select Beena' }),
+    ).toHaveAttribute('aria-checked', 'false')
+    expect(
+      screen.getByRole('checkbox', { name: 'Select all rows' }),
+    ).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('reports the row id when a row checkbox is toggled', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<SelectionHarness onChange={onChange} />)
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select Beena' }))
+    expect(onChange).toHaveBeenLastCalledWith(['1'])
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select Beena' }))
+    expect(onChange).toHaveBeenLastCalledWith([])
+  })
+
+  it('selects every filtered row from select-all and clears on second click', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<SelectionHarness onChange={onChange} />)
+
+    const selectAll = screen.getByRole('checkbox', { name: 'Select all rows' })
+    await user.click(selectAll)
+    expect(onChange).toHaveBeenLastCalledWith(['1', '2', '3', '4', '5'])
+
+    await user.click(selectAll)
+    expect(onChange).toHaveBeenLastCalledWith([])
+  })
+
+  it('scopes select-all to the current search results', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(<SelectionHarness onChange={onChange} />)
+
+    await user.type(
+      screen.getByRole('searchbox', { name: 'Search people' }),
+      'chloe',
+    )
+    await user.click(screen.getByRole('checkbox', { name: 'Select all rows' }))
+    expect(onChange).toHaveBeenLastCalledWith(['3'])
+  })
+
+  it('shows the indeterminate state when only some rows are selected', () => {
+    render(<SelectionHarness initialSelectedIds={['1']} />)
+    expect(
+      screen.getByRole('checkbox', { name: 'Select all rows' }),
+    ).toHaveAttribute('aria-checked', 'mixed')
+    expect(
+      within(getTable()).getByRole('checkbox', { name: 'Select Beena' }),
+    ).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('keeps selections that live on other pages', async () => {
+    const user = userEvent.setup()
+    render(<SelectionHarness initialSelectedIds={['3']} />)
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(
+      within(getTable()).getByRole('checkbox', { name: 'Select Chloe' }),
+    ).toHaveAttribute('aria-checked', 'true')
   })
 })

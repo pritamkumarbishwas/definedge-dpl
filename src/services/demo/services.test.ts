@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { zonedWallTimeToIso } from '@/lib/date'
+
 import { devControls } from '../dev-controls'
-import { ServiceError } from '../types'
+import {
+  ServiceError,
+  type MatchDraftInput,
+  type RecordBallInput,
+} from '../types'
 import { createDemoServices } from './services'
 import { store } from './store'
 
@@ -18,6 +24,50 @@ async function call<T>(fn: () => Promise<T>): Promise<T> {
   return promise
 }
 
+type Services = ReturnType<typeof createDemoServices>
+
+/** A valid draft payload; venue id varies per test, the rest is fixed. */
+function draftInput(
+  venueId: string,
+  overrides: Partial<MatchDraftInput> = {},
+): MatchDraftInput {
+  return {
+    teamAId: 'team-falcons',
+    teamBId: 'team-titans',
+    venueId,
+    date: '2027-02-01',
+    startTime: '09:30',
+    timezone: 'Asia/Kolkata',
+    format: 'T20',
+    oversPerInnings: 20,
+    ballsPerOver: 6,
+    inningsPerSide: 2,
+    dlsEnabled: false,
+    superOverEnabled: true,
+    freeHitOnNoBall: true,
+    wideBallReBowl: true,
+    scorerUserIds: ['user-meera'],
+    visibility: 'public',
+    notifyFollowers: true,
+    ...overrides,
+  }
+}
+
+/**
+ * Record one delivery with the bowler, striker and non-striker the engine
+ * expects next — the same resolution the scoring console performs.
+ */
+async function recordNextBall(
+  services: Services,
+  matchId: string,
+  ball: Omit<RecordBallInput, 'matchId' | 'bowlerId'>,
+) {
+  const ctx = await call(() => services.scoring.getContext(matchId))
+  const bowlerId = ctx.nextBall?.bowlerId
+  if (!bowlerId) throw new Error(`No next-ball context for ${matchId}`)
+  return call(() => services.scoring.recordBall({ matchId, bowlerId, ...ball }))
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   window.localStorage.clear()
@@ -32,10 +82,99 @@ afterEach(() => {
 describe('matches service', () => {
   const services = createDemoServices()
 
-  it('lists all nine matches with live matches first', async () => {
+  it('lists non-draft matches with live matches first', async () => {
     const matches = await call(() => services.matches.list())
-    expect(matches).toHaveLength(9)
+    expect(matches.map((entry) => entry.match.id)).toEqual([
+      'match-m1',
+      'match-m2',
+      'match-u1',
+      'match-u2',
+      'match-u3',
+      'match-c3',
+      'match-c1',
+      'match-c4',
+      'match-c2',
+    ])
     expect(matches[0].match.status).toBe('live')
+  })
+
+  it('scopes the list by tab', async () => {
+    const drafts = await call(() => services.matches.list({ tab: 'drafts' }))
+    expect(drafts.map((entry) => entry.match.id)).toEqual([
+      'match-d1',
+      'match-d2',
+    ])
+
+    const live = await call(() => services.matches.list({ tab: 'live' }))
+    expect(live.map((entry) => entry.match.id)).toEqual([
+      'match-m1',
+      'match-m2',
+    ])
+
+    const upcoming = await call(() =>
+      services.matches.list({ tab: 'upcoming' }),
+    )
+    expect(upcoming.map((entry) => entry.match.id)).toEqual([
+      'match-u2',
+      'match-u1',
+      'match-u3',
+    ])
+
+    const completed = await call(() =>
+      services.matches.list({ tab: 'completed' }),
+    )
+    expect(completed.map((entry) => entry.match.id)).toEqual([
+      'match-c4',
+      'match-c2',
+      'match-c1',
+      'match-c3',
+    ])
+  })
+
+  it('filters by status, team, tournament, month and search', async () => {
+    const abandoned = await call(() =>
+      services.matches.list({ status: 'abandoned' }),
+    )
+    expect(abandoned.map((entry) => entry.match.id)).toEqual(['match-c2'])
+
+    const falcons = await call(() =>
+      services.matches.list({ teamId: 'team-falcons' }),
+    )
+    expect(falcons.some((entry) => entry.match.id === 'match-m1')).toBe(true)
+    for (const entry of falcons) {
+      expect(
+        entry.match.teamAId === 'team-falcons' ||
+          entry.match.teamBId === 'team-falcons',
+      ).toBe(true)
+    }
+
+    const winter = await call(() =>
+      services.matches.list({ tournamentId: 'tournament-winter-cup' }),
+    )
+    expect(winter.map((entry) => entry.match.id).sort()).toEqual([
+      'match-c3',
+      'match-m1',
+      'match-u1',
+    ])
+
+    const january = await call(() =>
+      services.matches.list({ month: '2027-01' }),
+    )
+    expect(january.map((entry) => entry.match.id)).toEqual(['match-u3'])
+    const draftJanuary = await call(() =>
+      services.matches.list({ tab: 'drafts', month: '2027-01' }),
+    )
+    expect(draftJanuary.map((entry) => entry.match.id)).toEqual([
+      'match-d1',
+      'match-d2',
+    ])
+
+    const titans = await call(() => services.matches.list({ search: 'Titans' }))
+    expect(titans.some((entry) => entry.match.id === 'match-m1')).toBe(true)
+    const none = await call(() =>
+      services.matches.list({ search: 'no-such-team' }),
+    )
+    expect(none).toHaveLength(0)
   })
 
   it('exposes the M1 scoreline in the list', async () => {
@@ -57,6 +196,8 @@ describe('matches service', () => {
   it('returns a match detail with reduced chase metrics', async () => {
     const detail = await call(() => services.matches.get('match-m1'))
     expect(detail.innings).toHaveLength(2)
+    expect(detail.venue).toBeTruthy()
+    expect(detail.squad).toHaveLength(24)
 
     const chase = detail.innings[1]
     expect(chase.state.runs).toBe(142)
@@ -77,16 +218,36 @@ describe('matches service', () => {
     expect(detail.result?.description).toBe('Titans CC won by 15 runs')
   })
 
-  it('marks a level-scores match as tied', async () => {
+  it('returns the super-over detail for match-c1', async () => {
     const detail = await call(() => services.matches.get('match-c1'))
-    expect(detail.result?.isTie).toBe(true)
-    expect(detail.result?.winnerTeamId).toBeNull()
-    expect(detail.result?.description).toBe('Match tied')
+    expect(detail.innings).toHaveLength(4)
+    expect(detail.innings.map((entry) => entry.innings.kind)).toEqual([
+      'innings',
+      'innings',
+      'super-over',
+      'super-over',
+    ])
+    expect(detail.result?.winnerTeamId).toBe('team-eagles')
+    expect(detail.result?.isTie).toBe(false)
+    expect(detail.result?.description).toContain('Super Over')
+    expect(detail.audit.length).toBeGreaterThan(0)
   })
 
-  it('leaves the result unset while the match is live', async () => {
-    const detail = await call(() => services.matches.get('match-m1'))
-    expect(detail.result).toBeUndefined()
+  it('derives an abandoned result for match-c2', async () => {
+    const detail = await call(() => services.matches.get('match-c2'))
+    expect(detail.match.status).toBe('abandoned')
+    expect(detail.result?.winnerTeamId).toBeNull()
+    expect(detail.result?.isTie).toBe(true)
+    expect(detail.result?.description).toContain('Abandoned')
+  })
+
+  it('leaves the result unset before the match is decided', async () => {
+    const live = await call(() => services.matches.get('match-m1'))
+    expect(live.result).toBeUndefined()
+
+    const tossed = await call(() => services.matches.get('match-u1'))
+    expect(tossed.result).toBeUndefined()
+    expect(tossed.events.some((event) => event.type === 'toss')).toBe(true)
   })
 })
 
@@ -142,51 +303,50 @@ describe('scoring service', () => {
   const services = createDemoServices()
 
   it('reproduces the live chase state', async () => {
-    const state = await call(() =>
-      services.scoring.getState('match-m1-innings-2'),
-    )
-    expect(state.runs).toBe(142)
-    expect(state.runsRequired).toBe(27)
-    expect(state.ballsRemaining).toBe(22)
-    expect(state.isComplete).toBe(false)
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+    expect(ctx.inningsId).toBe('match-m1-innings-2')
+    expect(ctx.inningsKind).toBe('innings')
+    expect(ctx.state.runs).toBe(142)
+    expect(ctx.state.runsRequired).toBe(27)
+    expect(ctx.state.ballsRemaining).toBe(22)
+    expect(ctx.state.isComplete).toBe(false)
+    expect(ctx.target).toEqual({ teamId: 'team-titans', runs: 169 })
+    expect(ctx.unsyncedBalls).toBe(3)
+    expect(ctx.overs.length).toBeGreaterThan(0)
   })
 
   it('records a boundary then undoes it', async () => {
-    const before = await call(() =>
-      services.scoring.getState('match-m1-innings-2'),
-    )
-    expect(before.runs).toBe(142)
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    expect(before.state.runs).toBe(142)
 
-    const after = await call(() =>
-      services.scoring.recordBall({
-        inningsId: 'match-m1-innings-2',
-        runsOffBat: 4,
-      }),
-    )
-    expect(after.runs).toBe(146)
+    const after = await recordNextBall(services, 'match-m1', { runsOffBat: 4 })
+    expect(after.state.runs).toBe(146)
 
-    const undone = await call(() =>
-      services.scoring.undoLastBall('match-m1-innings-2'),
-    )
-    expect(undone.runs).toBe(142)
+    const undone = await call(() => services.scoring.undoLastBall('match-m1'))
+    expect(undone.state.runs).toBe(142)
   })
 
-  it('refuses to record into a completed innings', async () => {
-    await expect(
-      call(() =>
-        services.scoring.recordBall({
-          inningsId: 'match-m1-innings-1',
-          runsOffBat: 1,
-        }),
-      ),
-    ).rejects.toBeInstanceOf(ServiceError)
+  it('refuses to score matches that are not live', async () => {
+    for (const matchId of ['match-c3', 'match-c2', 'match-u1', 'match-u3']) {
+      await expect(
+        call(() =>
+          services.scoring.recordBall({
+            matchId,
+            bowlerId: 'player-falcons-1',
+            runsOffBat: 1,
+          }),
+        ),
+      ).rejects.toBeInstanceOf(ServiceError)
+    }
   })
 
   it('rejects runs off the bat on a wide', async () => {
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
     await expect(
       call(() =>
         services.scoring.recordBall({
-          inningsId: 'match-m1-innings-2',
+          matchId: 'match-m1',
+          bowlerId: ctx.nextBall!.bowlerId,
           runsOffBat: 4,
           extraType: 'wide',
         }),
@@ -195,90 +355,66 @@ describe('scoring service', () => {
   })
 
   it('rotates the strike when a single is recorded', async () => {
-    const before = await call(() => services.matches.get('match-m1'))
-    const chase = before.innings[1]
-    expect(chase.currentStrikerId).toBeTruthy()
-    expect(chase.currentNonStrikerId).toBeTruthy()
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const striker = before.nextBall!.strikerId
+    const nonStriker = before.nextBall!.nonStrikerId
 
-    await call(() =>
-      services.scoring.recordBall({
-        inningsId: 'match-m1-innings-2',
-        runsOffBat: 1,
-      }),
-    )
+    await recordNextBall(services, 'match-m1', { runsOffBat: 1 })
 
-    const after = await call(() => services.matches.get('match-m1'))
-    expect(after.innings[1].currentStrikerId).toBe(chase.currentNonStrikerId)
-    expect(after.innings[1].currentNonStrikerId).toBe(chase.currentStrikerId)
+    const after = await call(() => services.scoring.getContext('match-m1'))
+    expect(after.nextBall!.strikerId).toBe(nonStriker)
+    expect(after.nextBall!.nonStrikerId).toBe(striker)
   })
 
   it('sends a new batter in after a wicket', async () => {
-    const before = await call(() => services.matches.get('match-m1'))
-    const outStriker = before.innings[1].currentStrikerId
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const outStriker = before.nextBall!.strikerId
     expect(outStriker).toBeTruthy()
 
-    await call(() =>
-      services.scoring.recordBall({
-        inningsId: 'match-m1-innings-2',
-        runsOffBat: 0,
-        isWicket: true,
-        wicketKind: 'bowled',
-      }),
-    )
+    await recordNextBall(services, 'match-m1', {
+      runsOffBat: 0,
+      isWicket: true,
+      wicketKind: 'bowled',
+    })
 
-    const after = await call(() => services.matches.get('match-m1'))
-    const chase = after.innings[1]
-    expect(chase.state.wickets).toBe(5)
+    const after = await call(() => services.scoring.getContext('match-m1'))
+    expect(after.state.wickets).toBe(5)
     expect(
-      chase.state.batting.find((b) => b.playerId === outStriker)?.out,
+      after.state.batting.find((b) => b.playerId === outStriker)?.out,
     ).toBe(true)
-    expect(chase.currentStrikerId).not.toBe(outStriker)
+    expect(after.nextBall!.strikerId).not.toBe(outStriker)
   })
 
   it('sends in the right batter when the non-striker is run out', async () => {
-    const before = await call(() => services.matches.get('match-m1'))
-    const chase = before.innings[1]
-    const striker = chase.currentStrikerId
-    const nonStriker = chase.currentNonStrikerId
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const striker = before.nextBall!.strikerId
+    const nonStriker = before.nextBall!.nonStrikerId
     expect(striker).toBeTruthy()
     expect(nonStriker).toBeTruthy()
 
-    await call(() =>
-      services.scoring.recordBall({
-        inningsId: 'match-m1-innings-2',
-        runsOffBat: 0,
-        isWicket: true,
-        wicketKind: 'run-out',
-        dismissedPlayerId: nonStriker,
-      }),
-    )
+    await recordNextBall(services, 'match-m1', {
+      runsOffBat: 0,
+      isWicket: true,
+      wicketKind: 'run-out',
+      dismissedPlayerId: nonStriker,
+    })
 
-    const after = await call(() => services.matches.get('match-m1'))
-    const updated = after.innings[1]
+    const after = await call(() => services.scoring.getContext('match-m1'))
     expect(
-      updated.state.batting.find((b) => b.playerId === nonStriker)?.out,
+      after.state.batting.find((b) => b.playerId === nonStriker)?.out,
     ).toBe(true)
-    expect(updated.currentStrikerId).toBe(striker)
-    expect(updated.currentNonStrikerId).not.toBe(striker)
-    expect(updated.currentNonStrikerId).not.toBe(nonStriker)
-  })
-
-  it('refuses to score a match that is not live', async () => {
-    await expect(
-      call(() =>
-        services.scoring.recordBall({
-          inningsId: 'match-c2-innings-1',
-          runsOffBat: 1,
-        }),
-      ),
-    ).rejects.toBeInstanceOf(ServiceError)
+    expect(after.nextBall!.strikerId).toBe(striker)
+    expect(after.nextBall!.nonStrikerId).not.toBe(striker)
+    expect(after.nextBall!.nonStrikerId).not.toBe(nonStriker)
   })
 
   it('rejects a negative runs-off-bat value', async () => {
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
     await expect(
       call(() =>
         services.scoring.recordBall({
-          inningsId: 'match-m1-innings-2',
+          matchId: 'match-m1',
+          bowlerId: ctx.nextBall!.bowlerId,
           runsOffBat: -1,
         }),
       ),
@@ -286,10 +422,12 @@ describe('scoring service', () => {
   })
 
   it('rejects a fractional extra-runs value', async () => {
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
     await expect(
       call(() =>
         services.scoring.recordBall({
-          inningsId: 'match-m1-innings-2',
+          matchId: 'match-m1',
+          bowlerId: ctx.nextBall!.bowlerId,
           runsOffBat: 0,
           extraType: 'bye',
           extraRuns: 1.5,
@@ -299,18 +437,17 @@ describe('scoring service', () => {
   })
 
   it('rejects a non-run-out dismissal on a free hit', async () => {
-    await call(() =>
-      services.scoring.recordBall({
-        inningsId: 'match-m1-innings-2',
-        runsOffBat: 0,
-        extraType: 'no-ball',
-      }),
-    )
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+    await recordNextBall(services, 'match-m1', {
+      runsOffBat: 0,
+      extraType: 'no-ball',
+    })
 
     await expect(
       call(() =>
         services.scoring.recordBall({
-          inningsId: 'match-m1-innings-2',
+          matchId: 'match-m1',
+          bowlerId: ctx.nextBall!.bowlerId,
           runsOffBat: 0,
           isWicket: true,
           wicketKind: 'bowled',
@@ -319,56 +456,243 @@ describe('scoring service', () => {
     ).rejects.toBeInstanceOf(ServiceError)
   })
 
+  it('keeps the same bowler until the over ends', async () => {
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+    const currentBowler = ctx.nextBall!.bowlerId
+    const other = ctx.bowlerOptions.find(
+      (option) => option.playerId !== currentBowler,
+    )
+    expect(other).toBeTruthy()
+
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          matchId: 'match-m1',
+          bowlerId: other!.playerId,
+          runsOffBat: 1,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
   it('rotates the bowler at the end of the over', async () => {
-    const before = await call(() => services.matches.get('match-m1'))
-    const previousBowler = before.innings[1].currentBowlerId
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const previousBowler = before.nextBall!.bowlerId
     expect(previousBowler).toBeTruthy()
 
-    // The chase is 2 legal balls into over 17; deliver the remaining 4 dots
-    // to end the over, then the first ball of over 18 rotates the bowler.
-    for (let i = 0; i < 5; i += 1) {
-      await call(() =>
-        services.scoring.recordBall({
-          inningsId: 'match-m1-innings-2',
-          runsOffBat: 0,
-        }),
-      )
+    // The chase is 2 legal balls into over 17; four dots end the over.
+    for (let i = 0; i < 4; i += 1) {
+      await recordNextBall(services, 'match-m1', { runsOffBat: 0 })
     }
 
-    const after = await call(() => services.matches.get('match-m1'))
-    const chase = after.innings[1]
-    expect(chase.state.overs).toBe('17.1')
-    expect(chase.currentBowlerId).not.toBe(previousBowler)
+    const atBoundary = await call(() => services.scoring.getContext('match-m1'))
+    expect(atBoundary.state.overs).toBe('17.0')
+    expect(atBoundary.nextBall!.over).toBe(18)
+    const newBowler = atBoundary.nextBall!.bowlerId
+    expect(newBowler).not.toBe(previousBowler)
+
+    await recordNextBall(services, 'match-m1', { runsOffBat: 0 })
+
+    const after = await call(() => services.scoring.getContext('match-m1'))
+    expect(after.state.overs).toBe('17.1')
+    expect(after.nextBall!.bowlerId).toBe(newBowler)
   })
 
   it('completes the match when the chase is won and reverts on undo', async () => {
     // The chase needs 27 off 22: four sixes and a three win it with five balls.
     for (const runs of [6, 6, 6, 6, 3]) {
-      await call(() =>
-        services.scoring.recordBall({
-          inningsId: 'match-m1-innings-2',
-          runsOffBat: runs,
-        }),
-      )
+      await recordNextBall(services, 'match-m1', { runsOffBat: runs })
     }
 
     const won = await call(() => services.matches.get('match-m1'))
     expect(won.innings[1].state.isComplete).toBe(true)
     expect(won.match.status).toBe('completed')
+    expect(won.result?.winnerTeamId).toBe(won.innings[1].innings.teamId)
+    expect(won.result?.description).toContain('won by 6 wickets')
 
     // The status flip must be persisted too, or a fresh page load resurrects
     // the stale "live" badge (regression: save ran before the sync).
     const persisted = JSON.parse(
-      window.localStorage.getItem('crickethub.demo.data.v3') ?? '{}',
+      window.localStorage.getItem('crickethub.demo.data.v4') ?? '{}',
     ) as { matches: { id: string; status: string }[] }
     expect(persisted.matches.find((m) => m.id === 'match-m1')?.status).toBe(
       'completed',
     )
 
-    await call(() => services.scoring.undoLastBall('match-m1-innings-2'))
+    await call(() => services.scoring.undoLastBall('match-m1'))
     const reverted = await call(() => services.matches.get('match-m1'))
     expect(reverted.innings[1].state.isComplete).toBe(false)
+    expect(reverted.innings[1].state.runs).toBe(166)
     expect(reverted.match.status).toBe('live')
+    // Reopening drops the derived result block.
+    expect(reverted.result).toBeUndefined()
+  })
+
+  it('records a strike swap between deliveries', async () => {
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const striker = before.nextBall!.strikerId
+    const nonStriker = before.nextBall!.nonStrikerId
+
+    const after = await call(() => services.scoring.swapStrike('match-m1'))
+    expect(after.nextBall!.strikerId).toBe(nonStriker)
+    expect(after.nextBall!.nonStrikerId).toBe(striker)
+    expect(after.actions.some((action) => action.type === 'swap-strike')).toBe(
+      true,
+    )
+  })
+
+  it('retires a batter and queues their return', async () => {
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const striker = before.nextBall!.strikerId
+    const nonStriker = before.nextBall!.nonStrikerId
+
+    const after = await call(() =>
+      services.scoring.retireBatter({
+        matchId: 'match-m1',
+        playerId: striker,
+        returns: true,
+        reason: 'Heat exhaustion',
+      }),
+    )
+    expect(after.nextBall!.strikerId).not.toBe(striker)
+    expect(after.nextBall!.strikerId).not.toBe(nonStriker)
+    expect(after.nextBall!.nonStrikerId).toBe(nonStriker)
+    expect(after.actions.some((action) => action.type === 'retire')).toBe(true)
+
+    // Returning a batter who never retired is rejected.
+    await expect(
+      call(() =>
+        services.scoring.retireReturn({
+          matchId: 'match-m1',
+          playerId: nonStriker,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+
+    const returned = await call(() =>
+      services.scoring.retireReturn({ matchId: 'match-m1', playerId: striker }),
+    )
+    // The retired batter re-enters at the next wicket, not immediately.
+    expect(returned.nextBall!.strikerId).toBe(after.nextBall!.strikerId)
+  })
+
+  it('records an interruption with a revised chase target', async () => {
+    const after = await call(() =>
+      services.scoring.recordInterruption({
+        matchId: 'match-m1',
+        reason: 'Rain delay',
+        revisedTargetRuns: 150,
+      }),
+    )
+    expect(after.target?.runs).toBe(150)
+    expect(after.state.runsRequired).toBe(8)
+    expect(after.actions.some((action) => action.type === 'interruption')).toBe(
+      true,
+    )
+
+    await expect(
+      call(() =>
+        services.scoring.recordInterruption({
+          matchId: 'match-m1',
+          reason: 'x',
+          revisedTargetRuns: 0,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() =>
+        services.scoring.recordInterruption({
+          matchId: 'match-m1',
+          reason: '',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('marks the offline chase deliveries as synced', async () => {
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    expect(before.unsyncedBalls).toBe(3)
+
+    const after = await call(() =>
+      services.scoring.syncOfflineBalls('match-m1'),
+    )
+    expect(after.unsyncedBalls).toBe(0)
+
+    const rows = await call(() => services.dashboard.getLiveMatches())
+    const m1 = rows.find((row) => row.match.id === 'match-m1')
+    expect(m1?.scoringState).toBe('scoring')
+  })
+
+  it('voids an older delivery in place and keeps the audit trail', async () => {
+    const balls = store
+      .get()
+      .ballEvents.filter(
+        (event) => event.inningsId === 'match-m1-innings-2' && !event.isVoided,
+      )
+    const target = balls[balls.length - 1]
+    expect(target).toBeTruthy()
+
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const after = await call(() =>
+      services.scoring.voidBall({
+        matchId: 'match-m1',
+        ballId: target.id,
+        reason: 'Scorer misread the call',
+      }),
+    )
+    expect(after.state.runs).toBe(before.state.runs - target.totalRuns)
+
+    const detail = await call(() => services.matches.get('match-m1'))
+    expect(detail.audit.some((entry) => entry.kind === 'ball-voided')).toBe(
+      true,
+    )
+
+    await expect(
+      call(() =>
+        services.scoring.voidBall({
+          matchId: 'match-m1',
+          ballId: target.id,
+          reason: 'again',
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('edits a delivery in place with a note', async () => {
+    const ball = store
+      .get()
+      .ballEvents.find(
+        (event) =>
+          event.inningsId === 'match-m1-innings-2' &&
+          !event.isVoided &&
+          !event.editedAt &&
+          !event.isWicket &&
+          event.runsOffBat === 0 &&
+          !event.extraType,
+      )
+    expect(ball).toBeTruthy()
+
+    const before = await call(() => services.scoring.getContext('match-m1'))
+    const after = await call(() =>
+      services.scoring.editBall({
+        matchId: 'match-m1',
+        ballId: ball!.id,
+        patch: { runsOffBat: 1 },
+        note: 'That was a single, not a dot',
+      }),
+    )
+    expect(after.state.runs).toBe(before.state.runs + 1)
+
+    const persisted = store
+      .get()
+      .ballEvents.find((event) => event.id === ball!.id)
+    expect(persisted?.totalRuns).toBe(1)
+    expect(persisted?.editNote).toBe('That was a single, not a dot')
+
+    const detail = await call(() => services.matches.get('match-m1'))
+    expect(detail.audit.some((entry) => entry.kind === 'ball-edited')).toBe(
+      true,
+    )
   })
 })
 
@@ -590,58 +914,247 @@ describe('players CRUD', () => {
 describe('matches CRUD and lifecycle', () => {
   const services = createDemoServices()
 
-  it('creates a match and validates the two teams differ', async () => {
-    const teams = await call(() => services.teams.list())
-    const match = await call(() =>
-      services.matches.create({
-        teamAId: teams[0].id,
-        teamBId: teams[1].id,
-        venue: 'Test Oval',
-        startsAt: '2027-02-01T09:30:00.000Z',
-        format: 'T20',
-        oversLimit: 20,
-      }),
+  it('creates a draft match with the full rule set', async () => {
+    const venues = await call(() => services.venues.list())
+    const input = draftInput(venues[0].id)
+    const created = await call(() => services.matches.create(input))
+    expect(created.isDraft).toBe(true)
+    expect(created.status).toBe('scheduled')
+    expect(created.startsAt).toBe(
+      zonedWallTimeToIso(input.date, input.startTime, input.timezone),
     )
-    expect(match.status).toBe('upcoming')
+    expect(created.publicSlug).toBe('falcons-vs-titans-01-feb')
 
     await expect(
       call(() =>
-        services.matches.create({
-          teamAId: teams[0].id,
-          teamBId: teams[0].id,
-          venue: 'Test Oval',
-          startsAt: '2027-02-01T09:30:00.000Z',
-          format: 'T20',
-          oversLimit: 20,
-        }),
+        services.matches.create(
+          draftInput(venues[0].id, { teamBId: 'team-falcons' }),
+        ),
       ),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() =>
+        services.matches.create(
+          draftInput(venues[0].id, { timezone: 'Mars/Olympus' }),
+        ),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() =>
+        services.matches.create(draftInput(venues[0].id, { date: '2027-2-1' })),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() => services.matches.create(draftInput('venue-nope'))),
     ).rejects.toBeInstanceOf(ServiceError)
   })
 
-  it('starts an upcoming match, creating innings and a notification', async () => {
+  it('accepts a Test match with unlimited overs', async () => {
+    const venues = await call(() => services.venues.list())
+    const created = await call(() =>
+      services.matches.create(
+        draftInput(venues[0].id, { format: 'TEST', oversPerInnings: null }),
+      ),
+    )
+    expect(created.format).toBe('TEST')
+    expect(created.oversPerInnings).toBeNull()
+  })
+
+  it('updates a scheduled match and recomputes the start time', async () => {
+    const updated = await call(() =>
+      services.matches.update('match-u2', {
+        date: '2027-02-14',
+        startTime: '10:00',
+      }),
+    )
+    expect(updated.date).toBe('2027-02-14')
+    expect(updated.startTime).toBe('10:00')
+    expect(updated.startsAt).toBe(
+      zonedWallTimeToIso('2027-02-14', '10:00', updated.timezone),
+    )
+
+    await expect(
+      call(() => services.matches.update('match-c3', { notes: 'too late' })),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('records the toss and starts the match in the elected order', async () => {
+    const detail = await call(() => services.matches.get('match-u3'))
+    const teamAId = detail.teamA.id
+
+    const tossed = await call(() =>
+      services.matches.setToss({
+        matchId: 'match-u3',
+        winnerTeamId: teamAId,
+        decision: 'bat',
+      }),
+    )
+    expect(tossed.status).toBe('toss-done')
+
     const started = await call(() => services.matches.start('match-u3'))
     expect(started.status).toBe('live')
 
-    const detail = await call(() => services.matches.get('match-u3'))
-    expect(detail.innings).toHaveLength(2)
+    const after = await call(() => services.matches.get('match-u3'))
+    expect(after.innings).toHaveLength(2)
+    expect(after.innings[0].innings.teamId).toBe(teamAId)
+    expect(after.innings[1].innings.teamId).not.toBe(teamAId)
+    expect(after.events.some((event) => event.type === 'toss')).toBe(true)
 
     const notifications = await call(() => services.notifications.list())
-    const startedNotice = notifications.find(
-      (notification) =>
-        notification.type === 'match-started' &&
-        notification.entityId === 'match-u3',
-    )
-    expect(startedNotice).toBeTruthy()
+    expect(
+      notifications.some(
+        (notification) =>
+          notification.type === 'match-started' &&
+          notification.entityId === 'match-u3',
+      ),
+    ).toBe(true)
 
     await expect(
       call(() => services.matches.start('match-u3')),
     ).rejects.toBeInstanceOf(ServiceError)
   })
 
-  it('notifies when a scorer is assigned through update', async () => {
-    await call(() =>
-      services.matches.update('match-u2', { scorerUserId: 'user-meera' }),
+  it('starts the seeded toss-done match with the toss winner batting first', async () => {
+    const started = await call(() => services.matches.start('match-u1'))
+    expect(started.status).toBe('live')
+    const detail = await call(() => services.matches.get('match-u1'))
+    expect(detail.innings[0].innings.teamId).toBe('team-falcons')
+  })
+
+  it('finalises a draft once squads and scorers are in place', async () => {
+    const draft = await call(() => services.matches.get('match-d1'))
+    expect(draft.match.isDraft).toBe(true)
+    await expect(
+      call(() => services.matches.finalize('match-d1')),
+    ).rejects.toBeInstanceOf(ServiceError)
+
+    const xis: MatchDraftInput['xis'] = []
+    for (const teamId of [draft.teamA.id, draft.teamB.id]) {
+      const squad = await call(() => services.players.listByTeam(teamId))
+      xis.push({
+        teamId,
+        xi: squad.slice(0, 11).map((player) => ({ playerId: player.id })),
+      })
+    }
+    await call(() => services.matches.saveSquads('match-d1', xis))
+    await call(() => services.matches.assignScorers('match-d1', ['user-meera']))
+
+    const finalized = await call(() => services.matches.finalize('match-d1'))
+    expect(finalized.isDraft).toBe(false)
+    expect(finalized.status).toBe('scheduled')
+
+    const notifications = await call(() => services.notifications.list())
+    expect(
+      notifications.some(
+        (notification) =>
+          notification.type === 'scorer-assigned' &&
+          notification.entityId === 'match-d1',
+      ),
+    ).toBe(true)
+  })
+
+  it('duplicates a match into a fresh draft', async () => {
+    const copy = await call(() => services.matches.duplicate('match-m1'))
+    expect(copy.id).not.toBe('match-m1')
+    expect(copy.isDraft).toBe(true)
+    expect(copy.status).toBe('scheduled')
+    expect(copy.tossWinnerTeamId).toBeUndefined()
+    expect(copy.resultText).toBeUndefined()
+    // m1 is Winter Cup fixture #1; the copy takes the next free number.
+    expect(copy.matchNumber).toBe(4)
+    expect(copy.publicSlug).toBe('falcons-vs-titans-24-dec-2')
+
+    const detail = await call(() => services.matches.get(copy.id))
+    expect(detail.squad).toHaveLength(24)
+    expect(detail.innings).toHaveLength(0)
+  })
+
+  it('cancels a scheduled match with a reason', async () => {
+    const cancelled = await call(() =>
+      services.matches.cancel('match-u2', 'Ground unavailable'),
     )
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.abandonReason).toBe('Ground unavailable')
+
+    await expect(
+      call(() => services.matches.cancel('match-u2', 'again')),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() => services.matches.cancel('match-d1', 'discard instead')),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() => services.matches.cancel('match-u2', '')),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('abandons a live match as no-result', async () => {
+    const abandoned = await call(() =>
+      services.matches.abandon(
+        'match-m2',
+        'Bad light with no ten minutes to play',
+      ),
+    )
+    expect(abandoned.status).toBe('abandoned')
+    expect(abandoned.resultType).toBe('no-result')
+
+    const detail = await call(() => services.matches.get('match-m2'))
+    expect(detail.result?.description).toContain('Abandoned')
+
+    await expect(
+      call(() =>
+        services.scoring.recordBall({
+          matchId: 'match-m2',
+          bowlerId: 'player-falcons-1',
+          runsOffBat: 1,
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('saves squads before the match and locks them after', async () => {
+    const detail = await call(() => services.matches.get('match-u3'))
+    const xis: MatchDraftInput['xis'] = [detail.teamA.id, detail.teamB.id].map(
+      (teamId) => ({
+        teamId,
+        xi: detail.squad
+          .filter((row) => row.teamId === teamId && row.role === 'xi')
+          .sort((a, b) => (a.battingOrder ?? 0) - (b.battingOrder ?? 0))
+          .map((row) => ({
+            playerId: row.playerId,
+            isCaptain: row.isCaptain,
+            isKeeper: row.isKeeper,
+          })),
+        substitutes: detail.squad
+          .filter((row) => row.teamId === teamId && row.role === 'substitute')
+          .map((row) => ({ playerId: row.playerId })),
+      }),
+    )
+
+    const saved = await call(() => services.matches.saveSquads('match-u3', xis))
+    expect(saved.squad.filter((row) => row.role === 'xi')).toHaveLength(22)
+
+    // A short XI is rejected.
+    await expect(
+      call(() =>
+        services.matches.saveSquads('match-u3', [
+          { ...xis[0], xi: xis[0].xi.slice(0, 10) },
+          xis[1],
+        ]),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+
+    // Live matches lock their squads.
+    await expect(
+      call(() => services.matches.saveSquads('match-m1', xis)),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('assigns scorers, notifies them and validates the roster', async () => {
+    const assigned = await call(() =>
+      services.matches.assignScorers('match-u2', ['user-meera']),
+    )
+    expect(assigned.scorerUserIds).toEqual(['user-meera'])
+
     const notifications = await call(() => services.notifications.list())
     expect(
       notifications.some(
@@ -650,25 +1163,75 @@ describe('matches CRUD and lifecycle', () => {
           notification.entityId === 'match-u2',
       ),
     ).toBe(true)
+
+    await expect(
+      call(() => services.matches.assignScorers('match-u2', [])),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() =>
+        services.matches.assignScorers('match-u2', [
+          'user-meera',
+          'user-kabir',
+          'user-ananya',
+          'user-priya',
+        ]),
+      ),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() => services.matches.assignScorers('match-u2', ['user-nobody'])),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() => services.matches.assignScorers('match-c3', ['user-meera'])),
+    ).rejects.toBeInstanceOf(ServiceError)
   })
 
-  it('publishes a result notification when the chase is won', async () => {
+  it('bulk assigns scorers, skipping finished matches', async () => {
+    const updated = await call(() =>
+      services.matches.bulkAssignScorers({
+        matchIds: ['match-u2', 'match-u3', 'match-c3'],
+        scorerUserIds: ['user-ananya'],
+      }),
+    )
+    expect(updated.map((match) => match.id)).toEqual(['match-u2', 'match-u3'])
+
+    const u2 = await call(() => services.matches.get('match-u2'))
+    expect(u2.match.scorerUserIds).toEqual(['user-ananya'])
+    const c3 = await call(() => services.matches.get('match-c3'))
+    expect(c3.match.scorerUserIds).toEqual(['user-kabir'])
+  })
+
+  it('publishes the result only on demand', async () => {
     for (const runs of [6, 6, 6, 6, 3]) {
-      await call(() =>
-        services.scoring.recordBall({
-          inningsId: 'match-m1-innings-2',
-          runsOffBat: runs,
-        }),
-      )
+      await recordNextBall(services, 'match-m1', { runsOffBat: runs })
     }
+
+    // Auto-completion records the result but does not notify.
+    const afterWin = await call(() => services.notifications.list())
+    expect(
+      afterWin.some(
+        (notification) =>
+          notification.type === 'result-published' &&
+          notification.entityId === 'match-m1',
+      ),
+    ).toBe(false)
+
+    const published = await call(() =>
+      services.matches.publishResult('match-m1'),
+    )
+    expect(published.resultPublishedAt).toBeTruthy()
+
     const notifications = await call(() => services.notifications.list())
-    const published = notifications.find(
+    const notice = notifications.find(
       (notification) =>
         notification.type === 'result-published' &&
         notification.entityId === 'match-m1',
     )
-    expect(published).toBeTruthy()
-    expect(published?.body).toContain('won by')
+    expect(notice).toBeTruthy()
+    expect(notice?.body).toContain('won by')
+
+    await expect(
+      call(() => services.matches.publishResult('match-u3')),
+    ).rejects.toBeInstanceOf(ServiceError)
   })
 
   it('hides archived matches from the default list', async () => {
@@ -681,6 +1244,14 @@ describe('matches CRUD and lifecycle', () => {
       services.matches.list({ includeArchived: true }),
     )
     expect(all.find((entry) => entry.match.id === 'match-u3')).toBeTruthy()
+    const archivedTab = await call(() =>
+      services.matches.list({ tab: 'archived' }),
+    )
+    expect(archivedTab.map((entry) => entry.match.id)).toEqual(['match-u3'])
+
+    await call(() => services.matches.restore('match-u3'))
+    const restored = await call(() => services.matches.list())
+    expect(restored.find((entry) => entry.match.id === 'match-u3')).toBeTruthy()
   })
 
   it('exposes per-over summaries for charts', async () => {
@@ -694,6 +1265,76 @@ describe('matches CRUD and lifecycle', () => {
     expect(totalRuns).toBe(first.state.runs)
     const last = first.overSummary[first.overSummary.length - 1]
     expect(last.cumulativeRuns).toBe(first.state.runs)
+  })
+
+  it('refuses a super over unless the match is tied and live', async () => {
+    await expect(
+      call(() => services.matches.startSuperOver('match-m1')),
+    ).rejects.toBeInstanceOf(ServiceError)
+    await expect(
+      call(() => services.matches.startSuperOver('match-c3')),
+    ).rejects.toBeInstanceOf(ServiceError)
+  })
+
+  it('runs the super-over flow after a tied chase', async () => {
+    // Level the chase at 168 (target 169) and run out the innings.
+    const ctx = await call(() => services.scoring.getContext('match-m1'))
+    const need = (ctx.target?.runs ?? 0) - 1 - ctx.state.runs
+    const remaining = 20 * 6 - ctx.state.balls
+    const sixes = Math.floor(need / 6)
+    const rest = need - sixes * 6
+    const dots = remaining - sixes - (rest > 0 ? 1 : 0)
+    expect(rest).toBeLessThanOrEqual(5)
+    expect(dots).toBeGreaterThanOrEqual(0)
+
+    for (let i = 0; i < sixes; i += 1) {
+      await recordNextBall(services, 'match-m1', { runsOffBat: 6 })
+    }
+    if (rest > 0) {
+      await recordNextBall(services, 'match-m1', { runsOffBat: rest })
+    }
+    for (let i = 0; i < dots; i += 1) {
+      await recordNextBall(services, 'match-m1', { runsOffBat: 0 })
+    }
+
+    const tied = await call(() => services.matches.get('match-m1'))
+    expect(tied.innings[1].state.runs).toBe(168)
+    expect(tied.innings[1].state.isComplete).toBe(true)
+    // A tie with super overs enabled keeps the match live, flagged once.
+    expect(tied.match.status).toBe('live')
+    expect(
+      tied.events.some(
+        (event) =>
+          event.type === 'note' && event.message.includes('Super Over'),
+      ),
+    ).toBe(true)
+
+    const started = await call(() =>
+      services.matches.startSuperOver('match-m1'),
+    )
+    expect(started.status).toBe('live')
+
+    const detail = await call(() => services.matches.get('match-m1'))
+    expect(detail.innings).toHaveLength(4)
+    expect(detail.innings[2].innings.kind).toBe('super-over')
+    expect(detail.innings[2].innings.battingOrder).toBe(3)
+    // The chasing side bats first in the super over.
+    expect(detail.innings[2].innings.teamId).toBe(
+      detail.innings[1].innings.teamId,
+    )
+    expect(detail.innings[3].innings.teamId).toBe(
+      detail.innings[0].innings.teamId,
+    )
+
+    const soCtx = await call(() => services.scoring.getContext('match-m1'))
+    expect(soCtx.inningsId).toBe('match-m1-innings-3')
+    expect(soCtx.inningsKind).toBe('super-over')
+    expect(soCtx.state.isComplete).toBe(false)
+
+    // A second super over is refused.
+    await expect(
+      call(() => services.matches.startSuperOver('match-m1')),
+    ).rejects.toBeInstanceOf(ServiceError)
   })
 })
 
@@ -904,6 +1545,7 @@ describe('dashboard service', () => {
     expect(rows.map((row) => row.match.id)).toEqual(['match-m1', 'match-m2'])
 
     const m1 = rows[0]
+    expect(m1.venueName).toBeTruthy()
     expect(m1.chase?.target).toBe(169)
     expect(m1.chase?.runsRequired).toBe(27)
     expect(m1.chase?.ballsRemaining).toBe(22)
@@ -926,11 +1568,14 @@ describe('dashboard service', () => {
     expect(u2.scorerName).toBeUndefined()
     expect(u2.xiReadyA).toBe(false)
     expect(u2.xiReadyB).toBe(false)
+    expect(u2.tossConducted).toBe(false)
 
     const u1 = rows[1]
     expect(u1.stage).toBe('League')
     expect(u1.tournamentName).toBeTruthy()
     expect(u1.scorerName).toBeTruthy()
+    expect(u1.tossConducted).toBe(true)
+    expect(u1.tossWinnerName).toBeTruthy()
   })
 
   it('surfaces every attention kind with accurate counts', async () => {
@@ -971,9 +1616,9 @@ describe('dashboard service', () => {
     ])
 
     const c1 = rows.find((row) => row.match.id === 'match-c1')
-    expect(c1?.winnerTeamId).toBeNull()
-    expect(c1?.resultDescription).toBe('Match tied')
-    expect(c1?.potmName).toBeUndefined()
+    expect(c1?.winnerTeamId).toBe('team-eagles')
+    expect(c1?.resultDescription).toBe('Eagles CC won by 3 runs (Super Over)')
+    expect(c1?.potmName).toBeTruthy()
 
     const c3 = rows.find((row) => row.match.id === 'match-c3')
     expect(c3?.winnerTeamId).toBe('team-titans')
