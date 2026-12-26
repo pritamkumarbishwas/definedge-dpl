@@ -145,3 +145,90 @@ export function formatRelativeTime(
   }
   return formatter.format(Math.round(deltaSeconds), unit)
 }
+
+// ---------------------------------------------------------------------------
+// Timezone-aware wall-clock conversion (match date + startTime + timezone)
+// ---------------------------------------------------------------------------
+
+function zonedParts(
+  instant: Date,
+  timeZone: string,
+  withSeconds: boolean,
+): Record<string, string> {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: resolveTimeZone(timeZone),
+    hour12: false,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(withSeconds ? { second: '2-digit' } : {}),
+  }).formatToParts(instant)
+  const out: Record<string, string> = {}
+  for (const part of parts) out[part.type] = part.value
+  return out
+}
+
+/**
+ * Offset of `timeZone` from UTC at the given instant, in milliseconds
+ * (positive = ahead of UTC, e.g. Asia/Kolkata is +19,800,000).
+ */
+export function timeZoneOffsetMs(instantIso: string, timeZone: string): number {
+  const instant = new Date(instantIso)
+  if (Number.isNaN(instant.getTime())) return 0
+  const parts = zonedParts(instant, timeZone, true)
+  const num = (type: string): number => Number(parts[type] ?? '0')
+  const asUtc = Date.UTC(
+    num('year'),
+    num('month') - 1,
+    num('day'),
+    num('hour') % 24,
+    num('minute'),
+    num('second'),
+  )
+  return asUtc - Math.floor(instant.getTime() / 1000) * 1000
+}
+
+/**
+ * Convert a wall-clock date (YYYY-MM-DD) and time (HH:MM) in `timeZone` to the
+ * matching ISO instant. A second correction pass keeps DST boundaries honest.
+ */
+export function zonedWallTimeToIso(
+  date: string,
+  startTime: string,
+  timeZone: string,
+): string {
+  const wallUtc = Date.parse(`${date}T${startTime}:00Z`)
+  if (Number.isNaN(wallUtc)) {
+    throw new RangeError(`Invalid wall-clock time: ${date} ${startTime}`)
+  }
+  let guess = wallUtc
+  for (let pass = 0; pass < 2; pass += 1) {
+    const offset = timeZoneOffsetMs(new Date(guess).toISOString(), timeZone)
+    const corrected = wallUtc - offset
+    if (corrected === guess) break
+    guess = corrected
+  }
+  return new Date(guess).toISOString()
+}
+
+/** Split an ISO instant into the wall-clock date/time parts for a timezone. */
+export function isoToZonedWallTime(
+  iso: string,
+  timeZone: string,
+): { date: string; startTime: string } {
+  const instant = new Date(iso)
+  if (Number.isNaN(instant.getTime())) return { date: '', startTime: '' }
+  const parts = zonedParts(instant, timeZone, false)
+  const hour = parts.hour === '24' ? '00' : (parts.hour ?? '00')
+  return {
+    date: `${parts.year ?? ''}-${parts.month ?? ''}-${parts.day ?? ''}`,
+    startTime: `${hour}:${parts.minute ?? '00'}`,
+  }
+}
+
+/** Today's date (YYYY-MM-DD) as seen from `timeZone`. */
+export function todayInTimeZone(timeZone: string): string {
+  return isoToZonedWallTime(new Date().toISOString(), timeZone).date
+}

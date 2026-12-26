@@ -1,4 +1,4 @@
-import type { InningsState } from '@/engine'
+import type { InningsState, NextBallContext } from '@/engine'
 import type {
   ActivityLogEntry,
   ClaimStatus,
@@ -6,18 +6,23 @@ import type {
   Id,
   Innings,
   Match,
+  MatchAuditEntry,
   MatchEvent,
+  MatchFormat,
   MatchPlayer,
+  MatchStage,
   MatchStatus,
   Notification,
   OrgRole,
   Player,
   PlayerRole,
+  ResultType,
   SquadClaim,
   Team,
   Tournament,
   TournamentPoints,
   User,
+  Venue,
   WicketKind,
 } from '@/types/domain'
 
@@ -65,23 +70,9 @@ export interface PlayerInput {
   photoUrl?: string
 }
 
-export interface MatchInput {
-  teamAId: Id
-  teamBId: Id
-  venue: string
-  city?: string
-  /** ISO-8601 timestamp. */
-  startsAt: string
-  format: Match['format']
-  /** Null for unlimited-overs play. */
-  oversLimit: number | null
-  tournamentId?: Id
-  scorerUserId?: Id
-}
-
 export interface TournamentInput {
   name: string
-  format: Match['format']
+  format: MatchFormat
   teamIds: Id[]
   venue?: string
   /** Date-only string, YYYY-MM-DD. */
@@ -145,7 +136,26 @@ export interface AuthApi {
 }
 
 // ---------------------------------------------------------------------------
-// Matches
+// Venues
+// ---------------------------------------------------------------------------
+
+export interface VenueInput {
+  name: string
+  city?: string
+}
+
+export interface VenuesApi {
+  /** Archived venues are excluded unless includeArchived is set. */
+  list(options?: { includeArchived?: boolean }): Promise<Venue[]>
+  get(venueId: Id): Promise<Venue>
+  create(input: VenueInput): Promise<Venue>
+  update(venueId: Id, patch: Partial<VenueInput>): Promise<Venue>
+  archive(venueId: Id): Promise<Venue>
+  restore(venueId: Id): Promise<Venue>
+}
+
+// ---------------------------------------------------------------------------
+// Matches & scoring
 // ---------------------------------------------------------------------------
 
 /** Compact score line for one innings, used in match lists. */
@@ -159,7 +169,7 @@ export interface InningsScore {
   isComplete: boolean
 }
 
-/** Outcome of a completed match, derived from the two innings totals. */
+/** Outcome of a completed match, derived from the innings totals. */
 export interface MatchResult {
   /** Null when the match is tied. */
   winnerTeamId: Id | null
@@ -168,14 +178,36 @@ export interface MatchResult {
   description: string
 }
 
-export interface MatchSummary {
+/** List tab the matches page shows. */
+export type MatchListTab =
+  'all' | 'live' | 'upcoming' | 'completed' | 'drafts' | 'archived'
+
+export interface MatchFilters {
+  tab?: MatchListTab
+  status?: MatchStatus
+  format?: MatchFormat
+  teamId?: Id
+  tournamentId?: Id
+  /** Month key "YYYY-MM" for the calendar view. */
+  month?: string
+  /** Free text against team names, venue and tournament. */
+  search?: string
+  includeArchived?: boolean
+}
+
+/** A match row enriched with teams, venue, scores and scoring state. */
+export interface MatchListItem {
   match: Match
   teamA: Team
   teamB: Team
-  /** Present for live and completed matches. */
+  venue?: Venue
+  tournamentName?: string
+  /** Present once deliveries exist (live and completed matches). */
   scores?: InningsScore[]
-  /** Present for completed matches with two finished innings. */
   result?: MatchResult
+  /** Deliveries recorded offline or pending sync. */
+  unsyncedBalls: number
+  scoringState: ScoringState
 }
 
 /** Per-over aggregates for one innings, used by the match charts. */
@@ -206,27 +238,274 @@ export interface MatchDetail {
   match: Match
   teamA: Team
   teamB: Team
+  venue?: Venue
   tournament?: Tournament
-  /** Starting XIs for both teams, in batting-order sequence. */
-  xis: MatchPlayer[]
+  /** Squad rows for both teams: "xi" in batting order, then substitutes. */
+  squad: MatchPlayer[]
+  /** Main innings plus any super-over innings, in batting order. */
   innings: InningsWithState[]
-  /** Present for completed matches with two finished innings. */
+  /** Present for completed matches with finished innings. */
   result?: MatchResult
   events: MatchEvent[]
-  /** Every player referenced by the XIs, for name/role lookups. */
+  audit: MatchAuditEntry[]
+  /** Every player referenced by the squad, for name/role lookups. */
   players: Player[]
+  /** Every user referenced as an official or scorer. */
+  officials: OrgUser[]
+}
+
+/** One squad list for the wizard / squads editor. */
+export interface XvInput {
+  teamId: Id
+  /** Exactly 11 entries in batting order. */
+  xi: Array<{ playerId: Id; isCaptain?: boolean; isKeeper?: boolean }>
+  /** Bench players, up to 5. */
+  substitutes?: Array<{ playerId: Id }>
+}
+
+/** Full match definition used by the wizard (save-as-draft and create). */
+export interface MatchDraftInput {
+  matchNumber?: number
+  tournamentId?: Id
+  stage?: MatchStage
+  round?: string
+  teamAId: Id
+  teamBId: Id
+  venueId: Id
+  pitchNotes?: string
+  /** Match day, YYYY-MM-DD. */
+  date: string
+  /** 24h HH:MM, interpreted in {@link timezone}. */
+  startTime: string
+  timezone: string
+  format: MatchFormat
+  /** Null means unlimited overs (Test). */
+  oversPerInnings: number | null
+  ballsPerOver: number
+  maxOversPerBowler?: number
+  powerplayOvers?: number
+  inningsPerSide: 1 | 2
+  dlsEnabled: boolean
+  superOverEnabled: boolean
+  freeHitOnNoBall: boolean
+  wideBallReBowl: boolean
+  umpire1Id?: Id
+  umpire2Id?: Id
+  thirdUmpireId?: Id
+  matchRefereeId?: Id
+  scorerUserIds: Id[]
+  visibility: 'public' | 'private'
+  notifyFollowers: boolean
+  notes?: string
+  /** Optional at draft stage; validated when the match is finalised. */
+  xis?: XvInput[]
+}
+
+export interface SetTossInput {
+  matchId: Id
+  winnerTeamId: Id
+  decision: 'bat' | 'bowl'
+}
+
+export interface PublishResultInput {
+  resultType?: ResultType
+  resultMargin?: number
+  winnerTeamId?: Id
+  resultText?: string
+  playerOfMatchId?: Id
 }
 
 export interface MatchesApi {
-  /** Archived matches are excluded unless includeArchived is set. */
-  list(options?: { includeArchived?: boolean }): Promise<MatchSummary[]>
+  /** Tab-aware listing; drafts and archived rows follow the tab. */
+  list(filters?: MatchFilters): Promise<MatchListItem[]>
   get(matchId: Id): Promise<MatchDetail>
-  create(input: MatchInput): Promise<Match>
-  update(matchId: Id, patch: Partial<MatchInput>): Promise<Match>
-  /** Flips an upcoming match to live, creating both innings if needed. */
+  /** Creates a draft match (isDraft true). */
+  create(input: MatchDraftInput): Promise<Match>
+  update(matchId: Id, patch: Partial<MatchDraftInput>): Promise<Match>
+  /** Validates a draft and promotes it to a scheduled fixture. */
+  finalize(matchId: Id): Promise<Match>
+  /** Copies every setting and the squads into a new draft. */
+  duplicate(matchId: Id): Promise<Match>
+  setToss(input: SetTossInput): Promise<Match>
+  /** Flips a scheduled match to live, creating the first innings. */
   start(matchId: Id): Promise<Match>
+  cancel(matchId: Id, reason: string): Promise<Match>
+  abandon(matchId: Id, reason: string): Promise<Match>
+  /** Replaces both squads; called by the wizard and the Squads tab. */
+  saveSquads(matchId: Id, xis: XvInput[]): Promise<MatchDetail>
+  assignScorers(matchId: Id, scorerUserIds: Id[]): Promise<Match>
+  bulkAssignScorers(input: {
+    matchIds: Id[]
+    scorerUserIds: Id[]
+  }): Promise<Match[]>
+  /** Sends result notifications when notifyFollowers is set. */
+  publishResult(matchId: Id, input?: PublishResultInput): Promise<Match>
   archive(matchId: Id): Promise<Match>
   restore(matchId: Id): Promise<Match>
+}
+
+// ---------------------------------------------------------------------------
+// Scoring
+// ---------------------------------------------------------------------------
+
+/** Live scoring connection state, derived from status, scorer and sync flags. */
+export type ScoringState = 'scoring' | 'offline' | 'no-scorer' | 'locked'
+
+export interface RecordBallInput {
+  matchId: Id
+  /** Explicit bowler from the end-of-over dialog; validated for eligibility. */
+  bowlerId: Id
+  /** Optional crease overrides (post-swap or stale UI). */
+  strikerId?: Id
+  nonStrikerId?: Id
+  runsOffBat: number
+  extraType?: ExtraType
+  extraRuns?: number
+  isWicket?: boolean
+  wicketKind?: WicketKind
+  dismissedPlayerId?: Id
+  fielderId?: Id
+  commentary?: string
+  recordedByUserId?: Id
+}
+
+export interface BallEditInput {
+  runsOffBat?: number
+  extraType?: ExtraType
+  extraRuns?: number
+  isWicket?: boolean
+  wicketKind?: WicketKind
+  dismissedPlayerId?: Id
+  fielderId?: Id
+  commentary?: string
+}
+
+/** A bowler offered in the end-of-over dialog, with eligibility and figures. */
+export interface BowlerOption {
+  playerId: string
+  eligible: boolean
+  reason?: string
+  figures: {
+    balls: number
+    /** Overs notation at the match's ballsPerOver. */
+    overs: string
+    runs: number
+    wickets: number
+    economy: number
+  }
+}
+
+/** One completed over: ball tokens plus the aggregate. */
+export interface OverAggregateView {
+  over: number
+  runs: number
+  wickets: number
+  /** Ball-by-ball tokens, e.g. ["1", "wd", "4", "W"]. */
+  tokens: string[]
+  bowlerId?: string
+}
+
+/** Everything the scoring console needs for the active innings. */
+export interface ScoringContext {
+  match: Match
+  /** The innings currently being scored; null before the first ball. */
+  inningsId: Id | null
+  inningsKind: 'innings' | 'super-over' | null
+  state: InningsState
+  /** Where the next delivery belongs (batters, bowler, ball number). */
+  nextBall: NextBallContext | null
+  bowlerOptions: BowlerOption[]
+  /** Completed overs with tokens, oldest first. */
+  overs: OverAggregateView[]
+  /** Innings-scoped annotations (swap, retire, interruption, review). */
+  actions: MatchEvent[]
+  /** Deliveries not yet synced (offline/pending). */
+  unsyncedBalls: number
+  /** Chase target when this innings is batting second. */
+  target?: { teamId: Id; runs: number }
+}
+
+export interface VoidBallInput {
+  matchId: Id
+  ballId: Id
+  reason: string
+  byUserId?: Id
+}
+
+export interface EditBallInput {
+  matchId: Id
+  ballId: Id
+  patch: BallEditInput
+  note: string
+  byUserId?: Id
+}
+
+export interface RetireBatterInput {
+  matchId: Id
+  playerId: Id
+  /** Whether the batter intends to return at the next wicket. */
+  returns: boolean
+  reason?: string
+  byUserId?: Id
+}
+
+export interface RetireReturnInput {
+  matchId: Id
+  playerId: Id
+  byUserId?: Id
+}
+
+export interface InterruptionInput {
+  matchId: Id
+  reason: string
+  /** DLS-style revised chase target; omit for a plain stoppage. */
+  revisedTargetRuns?: number
+  byUserId?: Id
+}
+
+export interface ScoringApi {
+  /** Reduce the active innings and resolve crease, bowlers and overs. */
+  getContext(matchId: Id): Promise<ScoringContext>
+  /** Append a delivery, apply completions/status transitions, return context. */
+  recordBall(input: RecordBallInput): Promise<ScoringContext>
+  /** Void the most recent delivery (undo) and return the updated context. */
+  undoLastBall(matchId: Id): Promise<ScoringContext>
+  /** Void an older delivery in place, keeping the audit trail. */
+  voidBall(input: VoidBallInput): Promise<ScoringContext>
+  /** Correct a delivery's data with an audit note. */
+  editBall(input: EditBallInput): Promise<ScoringContext>
+  /** Record a between-balls strike swap annotation. */
+  swapStrike(matchId: Id, byUserId?: Id): Promise<ScoringContext>
+  retireBatter(input: RetireBatterInput): Promise<ScoringContext>
+  retireReturn(input: RetireReturnInput): Promise<ScoringContext>
+  /** Record a stoppage; with revisedTargetRuns it acts as a DLS revision. */
+  recordInterruption(input: InterruptionInput): Promise<ScoringContext>
+  /** Mark offline/pending deliveries as synced. */
+  syncOfflineBalls(matchId: Id): Promise<ScoringContext>
+}
+
+// ---------------------------------------------------------------------------
+// Tournaments
+// ---------------------------------------------------------------------------
+
+export interface TournamentStanding {
+  team: Team
+  points: TournamentPoints
+}
+
+export interface TournamentDetail {
+  tournament: Tournament
+  standings: TournamentStanding[]
+}
+
+export interface TournamentsApi {
+  /** Archived tournaments are excluded unless includeArchived is set. */
+  list(options?: { includeArchived?: boolean }): Promise<Tournament[]>
+  get(tournamentId: Id): Promise<TournamentDetail>
+  create(input: TournamentInput): Promise<Tournament>
+  update(tournamentId: Id, patch: Partial<TournamentInput>): Promise<Tournament>
+  archive(tournamentId: Id): Promise<Tournament>
+  restore(tournamentId: Id): Promise<Tournament>
 }
 
 // ---------------------------------------------------------------------------
@@ -269,55 +548,6 @@ export interface PlayersApi {
   update(playerId: Id, patch: Partial<PlayerInput>): Promise<Player>
   archive(playerId: Id): Promise<Player>
   restore(playerId: Id): Promise<Player>
-}
-
-// ---------------------------------------------------------------------------
-// Scoring
-// ---------------------------------------------------------------------------
-
-export interface RecordBallInput {
-  inningsId: Id
-  runsOffBat: number
-  extraType?: ExtraType
-  extraRuns?: number
-  isWicket?: boolean
-  wicketKind?: WicketKind
-  dismissedPlayerId?: Id
-  commentary?: string
-  recordedByUserId?: Id
-}
-
-export interface ScoringApi {
-  /** Reduce one innings to its live state, honouring the chase target. */
-  getState(inningsId: Id): Promise<InningsState>
-  /** Append a delivery and return the updated state. */
-  recordBall(input: RecordBallInput): Promise<InningsState>
-  /** Void the most recent delivery (undo) and return the updated state. */
-  undoLastBall(inningsId: Id): Promise<InningsState>
-}
-
-// ---------------------------------------------------------------------------
-// Tournaments
-// ---------------------------------------------------------------------------
-
-export interface TournamentStanding {
-  team: Team
-  points: TournamentPoints
-}
-
-export interface TournamentDetail {
-  tournament: Tournament
-  standings: TournamentStanding[]
-}
-
-export interface TournamentsApi {
-  /** Archived tournaments are excluded unless includeArchived is set. */
-  list(options?: { includeArchived?: boolean }): Promise<Tournament[]>
-  get(tournamentId: Id): Promise<TournamentDetail>
-  create(input: TournamentInput): Promise<Tournament>
-  update(tournamentId: Id, patch: Partial<TournamentInput>): Promise<Tournament>
-  archive(tournamentId: Id): Promise<Tournament>
-  restore(tournamentId: Id): Promise<Tournament>
 }
 
 // ---------------------------------------------------------------------------
@@ -392,9 +622,6 @@ export interface StatCard {
   /** Deep link target; absent renders the card non-clickable. */
   to?: string
 }
-
-/** Live scoring connection state, derived from status, scorer and sync flags. */
-export type ScoringState = 'scoring' | 'offline' | 'no-scorer' | 'locked'
 
 /** A live match row with score, chase context and scoring state. */
 export interface LiveMatchRow {
@@ -533,6 +760,7 @@ export interface SettingsApi {
 export interface ServiceBundle {
   auth: AuthApi
   matches: MatchesApi
+  venues: VenuesApi
   teams: TeamsApi
   players: PlayersApi
   scoring: ScoringApi
@@ -550,7 +778,12 @@ export type { MatchStatus }
 export type {
   ActivityLogEntry,
   ClaimStatus,
+  MatchAuditEntry,
+  MatchFormat,
+  MatchStage,
   Notification,
   NotificationType,
+  ResultType,
   SquadClaim,
+  Venue,
 } from '@/types/domain'

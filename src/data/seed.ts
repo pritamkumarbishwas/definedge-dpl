@@ -3,24 +3,32 @@ import type {
   BallEvent,
   Innings,
   Match,
+  MatchAuditEntry,
+  MatchAuditKind,
   MatchEvent,
   MatchPlayer,
+  MatchStage,
   MatchStatus,
   Notification,
   OrgMember,
   Organization,
   Player,
+  ResultType,
   SquadClaim,
   Team,
   TeamPlayer,
   Tournament,
   TournamentPoints,
   User,
+  Venue,
 } from '@/types/domain'
+import { zonedWallTimeToIso } from '@/lib/date'
 import { simulateInnings } from './innings'
 import { createRng, pick, type Rng } from './prng'
 
 const CREATED_AT = '2026-01-05T09:00:00.000Z'
+/** Org display timezone; every fixture wall-clock is interpreted in it. */
+const TIMEZONE = 'Asia/Kolkata'
 
 export interface SeedData {
   organization: Organization
@@ -29,11 +37,13 @@ export interface SeedData {
   teams: Team[]
   players: Player[]
   teamPlayers: TeamPlayer[]
+  venues: Venue[]
   matches: Match[]
   matchPlayers: MatchPlayer[]
   innings: Innings[]
   ballEvents: BallEvent[]
   matchEvents: MatchEvent[]
+  matchAudit: MatchAuditEntry[]
   tournaments: Tournament[]
   tournamentPoints: TournamentPoints[]
   notifications: Notification[]
@@ -87,6 +97,19 @@ const TEAM_DEFS = [
     shortName: 'EGL',
     color: '#0d9488',
     homeVenue: 'Greenfield Stadium',
+  },
+] as const
+
+const VENUE_DEFS = [
+  {
+    id: 'venue-greenfield',
+    name: 'Greenfield Stadium',
+    city: 'Metro City',
+  },
+  {
+    id: 'venue-riverside',
+    name: 'Riverside Ground',
+    city: 'Riverside',
   },
 ] as const
 
@@ -176,6 +199,21 @@ const INJURY_RETURN_DATES: Record<string, string> = {
   'player-titans-7': '2027-01-05T00:00:00.000Z',
 }
 
+const MONTHS = [
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'may',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'oct',
+  'nov',
+  'dec',
+] as const
+
 function makeName(rng: Rng): string {
   return `${pick(rng, FIRST_NAMES)} ${pick(rng, LAST_NAMES)}`
 }
@@ -183,6 +221,21 @@ function makeName(rng: Rng): string {
 function makeEmail(name: string): string {
   const [first, last] = name.toLowerCase().split(' ')
   return `${first}.${last}@crickethub.demo`
+}
+
+/** Public URL slug, e.g. "falcons-vs-titans-24-dec". */
+function makePublicSlug(
+  teamASlug: string,
+  teamBSlug: string,
+  date: string,
+): string {
+  const [, month, day] = date.split('-')
+  const monthName = MONTHS[Number(month) - 1] ?? 'xxx'
+  return `${teamASlug}-vs-${teamBSlug}-${day}-${monthName}`
+}
+
+function minutesAfter(iso: string, minutes: number): string {
+  return new Date(Date.parse(iso) + minutes * 60_000).toISOString()
 }
 
 interface InningsSpec {
@@ -194,22 +247,38 @@ interface InningsSpec {
   legalBalls: number
   extras: number
   seed: number
+  /** Super-over innings are recorded separately from the main innings. */
+  kind?: 'innings' | 'super-over'
 }
 
 interface MatchDef {
   id: string
   teamAId: string
   teamBId: string
-  venue: string
-  startsAt: string
+  venueId: string
+  /** Match day, YYYY-MM-DD, interpreted in TIMEZONE. */
+  date: string
+  /** 24h start time, HH:MM. */
+  startTime: string
   status: MatchStatus
   tournamentId?: string
-  scorerUserId?: string
+  matchNumber?: number
+  stage?: MatchStage
+  scorerUserIds?: string[]
   tossWinnerTeamId?: string
   tossDecision?: 'bat' | 'bowl'
-  /** Tournament stage label, e.g. "League"; absent for friendlies. */
-  stage?: string
+  umpire1Id?: string
+  umpire2Id?: string
+  pitchNotes?: string
   hasXI: boolean
+  isDraft?: boolean
+  abandonReason?: string
+  result?: {
+    resultType: ResultType
+    winnerTeamId?: string
+    resultMargin?: number
+    resultText?: string
+  }
   innings: InningsSpec[]
   events?: Array<{ type: MatchEvent['type']; message: string }>
 }
@@ -219,14 +288,19 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-m1',
     teamAId: FALCONS,
     teamBId: TITANS,
-    venue: 'Greenfield Stadium',
-    startsAt: '2026-12-24T09:30:00.000Z',
+    venueId: 'venue-greenfield',
+    date: '2026-12-24',
+    startTime: '15:00',
     status: 'live',
     tournamentId: 'tournament-winter-cup',
+    matchNumber: 1,
     stage: 'League',
-    scorerUserId: 'user-meera',
+    scorerUserIds: ['user-meera'],
     tossWinnerTeamId: TITANS,
     tossDecision: 'bat',
+    umpire1Id: 'user-vikram',
+    umpire2Id: 'user-tara',
+    pitchNotes: 'True bounce with slight seam movement under lights.',
     hasXI: true,
     innings: [
       {
@@ -258,10 +332,12 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-m2',
     teamAId: LIONS,
     teamBId: HAWKS,
-    venue: 'Riverside Ground',
-    startsAt: '2026-12-25T09:30:00.000Z',
+    venueId: 'venue-riverside',
+    date: '2026-12-25',
+    startTime: '15:00',
     status: 'live',
-    scorerUserId: 'user-kabir',
+    stage: 'Friendly',
+    scorerUserIds: ['user-kabir'],
     tossWinnerTeamId: LIONS,
     tossDecision: 'bat',
     hasXI: true,
@@ -292,13 +368,24 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-c1',
     teamAId: EAGLES,
     teamBId: FALCONS,
-    venue: 'Greenfield Stadium',
-    startsAt: '2026-12-10T09:30:00.000Z',
+    venueId: 'venue-greenfield',
+    date: '2026-12-10',
+    startTime: '15:00',
     status: 'completed',
-    scorerUserId: 'user-ananya',
+    stage: 'Friendly',
+    scorerUserIds: ['user-ananya'],
     tossWinnerTeamId: EAGLES,
     tossDecision: 'bat',
+    umpire1Id: 'user-rehan',
+    umpire2Id: 'user-vikram',
+    pitchNotes: 'Two-paced pitch; good catching conditions.',
     hasXI: true,
+    result: {
+      resultType: 'super-over',
+      winnerTeamId: EAGLES,
+      resultMargin: 3,
+      resultText: 'Eagles CC won by 3 runs (Super Over)',
+    },
     innings: [
       {
         battingTeamId: EAGLES,
@@ -320,6 +407,28 @@ const MATCH_DEFS: MatchDef[] = [
         extras: 5,
         seed: 302,
       },
+      {
+        battingTeamId: EAGLES,
+        bowlingTeamId: FALCONS,
+        order: 3,
+        runs: 12,
+        wickets: 1,
+        legalBalls: 6,
+        extras: 0,
+        seed: 303,
+        kind: 'super-over',
+      },
+      {
+        battingTeamId: FALCONS,
+        bowlingTeamId: EAGLES,
+        order: 4,
+        runs: 9,
+        wickets: 2,
+        legalBalls: 6,
+        extras: 0,
+        seed: 304,
+        kind: 'super-over',
+      },
     ],
     events: [
       {
@@ -332,11 +441,15 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-c2',
     teamAId: HAWKS,
     teamBId: EAGLES,
-    venue: 'Riverside Ground',
-    startsAt: '2026-12-12T09:30:00.000Z',
-    status: 'no-result',
-    scorerUserId: 'user-meera',
+    venueId: 'venue-riverside',
+    date: '2026-12-12',
+    startTime: '15:00',
+    status: 'abandoned',
+    stage: 'Friendly',
+    scorerUserIds: ['user-meera'],
     hasXI: true,
+    abandonReason: 'Rain — no balls available to resume play.',
+    result: { resultType: 'no-result' },
     innings: [
       {
         battingTeamId: HAWKS,
@@ -357,15 +470,26 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-c3',
     teamAId: TITANS,
     teamBId: LIONS,
-    venue: 'Greenfield Stadium',
-    startsAt: '2026-12-08T09:30:00.000Z',
+    venueId: 'venue-greenfield',
+    date: '2026-12-08',
+    startTime: '15:00',
     status: 'completed',
     tournamentId: 'tournament-winter-cup',
+    matchNumber: 2,
     stage: 'League',
-    scorerUserId: 'user-kabir',
+    scorerUserIds: ['user-kabir'],
     tossWinnerTeamId: LIONS,
     tossDecision: 'bowl',
+    umpire1Id: 'user-tara',
+    umpire2Id: 'user-rehan',
+    pitchNotes: 'Dry deck — batting surfaced in the second innings.',
     hasXI: true,
+    result: {
+      resultType: 'won-runs',
+      winnerTeamId: TITANS,
+      resultMargin: 15,
+      resultText: 'Titans CC won by 15 runs',
+    },
     innings: [
       {
         battingTeamId: TITANS,
@@ -393,13 +517,22 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-c4',
     teamAId: LIONS,
     teamBId: EAGLES,
-    venue: 'Riverside Ground',
-    startsAt: '2026-12-15T09:30:00.000Z',
+    venueId: 'venue-riverside',
+    date: '2026-12-15',
+    startTime: '15:00',
     status: 'completed',
-    scorerUserId: 'user-ananya',
+    stage: 'Friendly',
+    scorerUserIds: ['user-ananya'],
     tossWinnerTeamId: EAGLES,
     tossDecision: 'bat',
+    umpire1Id: 'user-vikram',
     hasXI: true,
+    result: {
+      resultType: 'won-wickets',
+      winnerTeamId: LIONS,
+      resultMargin: 6,
+      resultText: 'Lions CC won by 6 wickets',
+    },
     innings: [
       {
         battingTeamId: EAGLES,
@@ -427,12 +560,16 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-u1',
     teamAId: FALCONS,
     teamBId: LIONS,
-    venue: 'Greenfield Stadium',
-    startsAt: '2026-12-30T09:30:00.000Z',
-    status: 'upcoming',
+    venueId: 'venue-greenfield',
+    date: '2026-12-30',
+    startTime: '15:00',
+    status: 'toss-done',
     tournamentId: 'tournament-winter-cup',
+    matchNumber: 3,
     stage: 'League',
-    scorerUserId: 'user-meera',
+    scorerUserIds: ['user-meera'],
+    tossWinnerTeamId: FALCONS,
+    tossDecision: 'bat',
     hasXI: true,
     innings: [],
   },
@@ -440,9 +577,11 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-u2',
     teamAId: TITANS,
     teamBId: HAWKS,
-    venue: 'Riverside Ground',
-    startsAt: '2026-12-27T09:30:00.000Z',
-    status: 'upcoming',
+    venueId: 'venue-riverside',
+    date: '2026-12-27',
+    startTime: '15:00',
+    status: 'scheduled',
+    stage: 'Friendly',
     hasXI: false,
     innings: [],
   },
@@ -450,31 +589,67 @@ const MATCH_DEFS: MatchDef[] = [
     id: 'match-u3',
     teamAId: FALCONS,
     teamBId: EAGLES,
-    venue: 'Greenfield Stadium',
-    startsAt: '2027-01-06T09:30:00.000Z',
-    status: 'upcoming',
+    venueId: 'venue-greenfield',
+    date: '2027-01-06',
+    startTime: '15:00',
+    status: 'scheduled',
+    stage: 'Friendly',
     hasXI: true,
+    innings: [],
+  },
+  {
+    id: 'match-d1',
+    teamAId: FALCONS,
+    teamBId: HAWKS,
+    venueId: 'venue-greenfield',
+    date: '2027-01-20',
+    startTime: '15:00',
+    status: 'scheduled',
+    tournamentId: 'tournament-winter-cup',
+    matchNumber: 4,
+    stage: 'League',
+    isDraft: true,
+    hasXI: false,
+    innings: [],
+  },
+  {
+    id: 'match-d2',
+    teamAId: LIONS,
+    teamBId: EAGLES,
+    venueId: 'venue-riverside',
+    date: '2027-01-27',
+    startTime: '14:30',
+    status: 'scheduled',
+    stage: 'Friendly',
+    isDraft: true,
+    hasXI: false,
     innings: [],
   },
 ]
 
 /**
+ * Winning side for a completed match: the recorded result when present,
+ * otherwise derived from the two innings totals. Undefined for ties and
+ * matches without two innings.
+ */
+function resolveWinner(def: MatchDef): string | undefined {
+  if (def.result?.winnerTeamId) return def.result.winnerTeamId
+  const [first, second] = def.innings
+  if (!first || !second || second.runs === first.runs) return undefined
+  return second.runs > first.runs ? second.battingTeamId : first.battingTeamId
+}
+
+/**
  * Player of the match: the top run-scorer from the winning side, derived from
  * the simulated deliveries so the value is computed rather than hard-coded.
- * Returns undefined for ties and matches without two innings.
+ * Returns undefined for undecided matches.
  */
 function computePlayerOfMatch(
-  def: MatchDef,
   matchBallEvents: BallEvent[],
+  winnerTeamId: string | undefined,
   playerIdsByTeam: Map<string, string[]>,
 ): string | undefined {
-  if (def.status !== 'completed' || def.innings.length < 2) return undefined
-  const first = def.innings[0]
-  const second = def.innings[1]
-  if (!first || !second || second.runs === first.runs) return undefined
-
-  const winnerTeamId =
-    second.runs > first.runs ? second.battingTeamId : first.battingTeamId
+  if (!winnerTeamId) return undefined
   const winnerIds = new Set(playerIdsByTeam.get(winnerTeamId) ?? [])
 
   const runsByPlayer = new Map<string, number>()
@@ -581,6 +756,23 @@ export function createSeedData(): SeedData {
     playerIdsByTeam.set(def.id, ids)
   }
 
+  const venues: Venue[] = VENUE_DEFS.map((def) => ({
+    id: def.id,
+    orgId: organization.id,
+    name: def.name,
+    city: def.city,
+    createdAt: CREATED_AT,
+  }))
+
+  const teamSlug = (id: string): string =>
+    TEAM_DEFS.find((def) => def.id === id)?.slug ?? 'team'
+  const teamName = (id: string): string =>
+    teams.find((team) => team.id === id)?.name ?? id
+  const userName = (id: string): string =>
+    users.find((user) => user.id === id)?.name ?? id
+  const playerName = (id: string): string =>
+    players.find((player) => player.id === id)?.name ?? id
+
   const tournaments: Tournament[] = [
     {
       id: 'tournament-winter-cup',
@@ -616,26 +808,163 @@ export function createSeedData(): SeedData {
   const innings: Innings[] = []
   const ballEvents: BallEvent[] = []
   const matchEvents: MatchEvent[] = []
+  const matchAudit: MatchAuditEntry[] = []
+
+  let auditSeq = 0
+  const addAudit = (
+    matchId: string,
+    kind: MatchAuditKind,
+    summary: string,
+    at: string,
+    byUserId?: string,
+    detail?: string,
+  ) => {
+    auditSeq += 1
+    matchAudit.push({
+      id: `audit-${matchId}-${auditSeq}`,
+      orgId: organization.id,
+      matchId,
+      kind,
+      summary,
+      ...(detail ? { detail } : {}),
+      at,
+      ...(byUserId ? { byUserId } : {}),
+    })
+  }
 
   for (const def of MATCH_DEFS) {
+    const startsAt = zonedWallTimeToIso(def.date, def.startTime, TIMEZONE)
+    const endedAt = minutesAfter(startsAt, 180)
+    const tossAt = minutesAfter(startsAt, -30)
+    const leadScorer = def.scorerUserIds?.[0] ?? 'user-priya'
+
     const match: Match = {
       id: def.id,
       orgId: organization.id,
+      matchNumber: def.matchNumber,
       tournamentId: def.tournamentId,
+      stage: def.stage,
       teamAId: def.teamAId,
       teamBId: def.teamBId,
-      venue: def.venue,
-      startsAt: def.startsAt,
-      status: def.status,
+      venueId: def.venueId,
+      pitchNotes: def.pitchNotes,
+      date: def.date,
+      startTime: def.startTime,
+      timezone: TIMEZONE,
       format: 'T20',
-      oversLimit: 20,
+      oversPerInnings: 20,
+      ballsPerOver: 6,
+      maxOversPerBowler: 4,
+      powerplayOvers: 6,
+      inningsPerSide: 2,
+      dlsEnabled: true,
+      superOverEnabled: true,
+      freeHitOnNoBall: true,
+      wideBallReBowl: true,
       tossWinnerTeamId: def.tossWinnerTeamId,
       tossDecision: def.tossDecision,
-      scorerUserId: def.scorerUserId,
-      stage: def.stage,
+      umpire1Id: def.umpire1Id,
+      umpire2Id: def.umpire2Id,
+      scorerUserIds: def.scorerUserIds ?? [],
+      visibility: 'private',
+      publicSlug: makePublicSlug(
+        teamSlug(def.teamAId),
+        teamSlug(def.teamBId),
+        def.date,
+      ),
+      notifyFollowers: true,
+      status: def.status,
+      abandonReason: def.abandonReason,
+      resultType: def.result?.resultType,
+      resultMargin: def.result?.resultMargin,
+      winnerTeamId: def.result?.winnerTeamId,
+      resultText: def.result?.resultText,
+      isDraft: def.isDraft ?? false,
+      createdBy: 'user-priya',
       createdAt: CREATED_AT,
+      updatedAt: def.status === 'scheduled' ? CREATED_AT : startsAt,
+      startsAt,
+    }
+    if (match.status === 'completed') {
+      match.resultPublishedAt = endedAt
     }
     matches.push(match)
+
+    addAudit(
+      def.id,
+      'match-created',
+      def.isDraft ? 'Draft match created' : 'Match created',
+      CREATED_AT,
+      'user-priya',
+    )
+    for (const scorerId of def.scorerUserIds ?? []) {
+      addAudit(
+        def.id,
+        'scorer-assigned',
+        `Scorer assigned: ${userName(scorerId)}`,
+        CREATED_AT,
+        'user-priya',
+      )
+    }
+    if (def.tossWinnerTeamId) {
+      addAudit(
+        def.id,
+        'toss-recorded',
+        `Toss: ${teamName(def.tossWinnerTeamId)} elected to ${def.tossDecision}`,
+        tossAt,
+        leadScorer,
+      )
+      matchEvents.push({
+        id: `me-${def.id}-toss`,
+        matchId: def.id,
+        type: 'toss',
+        message: `${teamName(def.tossWinnerTeamId)} won the toss and elected to ${def.tossDecision}`,
+        payload: {
+          winnerTeamId: def.tossWinnerTeamId,
+          decision: def.tossDecision,
+        },
+        createdAt: tossAt,
+        createdByUserId: leadScorer,
+      })
+    }
+    if (def.status === 'live') {
+      addAudit(
+        def.id,
+        'status-changed',
+        'Match moved to live',
+        startsAt,
+        leadScorer,
+      )
+      matchEvents.push({
+        id: `me-${def.id}-start`,
+        matchId: def.id,
+        type: 'match-start',
+        message: 'Match started',
+        createdAt: startsAt,
+        createdByUserId: leadScorer,
+      })
+    }
+    if (def.status === 'completed') {
+      addAudit(def.id, 'status-changed', 'Match completed', endedAt, leadScorer)
+      if (match.resultText) {
+        addAudit(
+          def.id,
+          'result-published',
+          `Result published — ${match.resultText}`,
+          endedAt,
+          leadScorer,
+        )
+      }
+    }
+    if (def.status === 'abandoned') {
+      addAudit(
+        def.id,
+        'status-changed',
+        `Match abandoned — ${def.abandonReason ?? 'no reason recorded'}`,
+        endedAt,
+        leadScorer,
+      )
+    }
 
     if (def.hasXI) {
       for (const teamId of [def.teamAId, def.teamBId]) {
@@ -648,10 +977,22 @@ export function createSeedData(): SeedData {
             playerId,
             isCaptain: index === 0,
             isKeeper: index === 1,
-            isStartingXI: true,
+            role: 'xi',
             battingOrder: index + 1,
           })
         })
+        const [substitute] = ids.slice(11)
+        if (substitute) {
+          matchPlayers.push({
+            id: `mp-${def.id}-${teamId}-sub`,
+            matchId: def.id,
+            teamId,
+            playerId: substitute,
+            isCaptain: false,
+            isKeeper: false,
+            role: 'substitute',
+          })
+        }
       }
     }
 
@@ -662,7 +1003,8 @@ export function createSeedData(): SeedData {
         matchId: def.id,
         teamId: spec.battingTeamId,
         battingOrder: spec.order,
-        createdAt: def.startsAt,
+        kind: spec.kind ?? 'innings',
+        createdAt: def.status === 'scheduled' ? CREATED_AT : startsAt,
       })
 
       const battingIds = playerIdsByTeam.get(spec.battingTeamId) ?? []
@@ -677,25 +1019,82 @@ export function createSeedData(): SeedData {
           wickets: spec.wickets,
           legalBalls: spec.legalBalls,
           extrasCount: spec.extras,
-          maxOversPerBowler: 4,
+          maxOversPerBowler: spec.kind === 'super-over' ? 1 : 4,
           seed: spec.seed,
-          recordedAt: def.startsAt,
-          recordedByUserId: def.scorerUserId,
+          recordedAt: def.status === 'scheduled' ? CREATED_AT : startsAt,
+          recordedByUserId: leadScorer,
         }),
       )
     }
 
-    const matchEventsForMatch = ballEvents.filter((event) =>
+    const matchBallEvents = ballEvents.filter((event) =>
       event.inningsId.startsWith(`${def.id}-innings-`),
     )
 
-    const potm = computePlayerOfMatch(def, matchEventsForMatch, playerIdsByTeam)
+    // Seed audit-worthy corrections on the second live match: one voided
+    // delivery (a duplicated entry) and one edited delivery (a dot corrected
+    // to a single). Both keep the derived scoreline self-consistent.
+    if (def.id === 'match-m2') {
+      const firstInnings = matchBallEvents.filter(
+        (event) => event.inningsId === 'match-m2-innings-1' && !event.isVoided,
+      )
+      const voidTarget = firstInnings.find(
+        (event) =>
+          event.runsOffBat === 0 && !event.isWicket && !event.extraType,
+      )
+      if (voidTarget) {
+        const at = minutesAfter(startsAt, 30)
+        voidTarget.isVoided = true
+        voidTarget.voidedAt = at
+        voidTarget.voidedByUserId = 'user-kabir'
+        voidTarget.voidReason = 'Duplicated delivery — scorer error'
+        addAudit(
+          def.id,
+          'ball-voided',
+          `Voided ball ${voidTarget.over}.${voidTarget.ballInOver} — duplicated delivery`,
+          at,
+          'user-kabir',
+          voidTarget.voidReason,
+        )
+      }
+
+      const secondInnings = matchBallEvents.filter(
+        (event) => event.inningsId === 'match-m2-innings-2' && !event.isVoided,
+      )
+      const editTargets = secondInnings.filter(
+        (event) =>
+          event.runsOffBat === 0 && !event.isWicket && !event.extraType,
+      )
+      const editTarget = editTargets[editTargets.length - 1]
+      if (editTarget) {
+        const at = minutesAfter(startsAt, 45)
+        editTarget.runsOffBat = 1
+        editTarget.totalRuns = 1
+        editTarget.editedAt = at
+        editTarget.editedByUserId = 'user-kabir'
+        editTarget.editNote = 'Correction — single instead of dot'
+        addAudit(
+          def.id,
+          'ball-edited',
+          `Edited ball ${editTarget.over}.${editTarget.ballInOver} — runs corrected 0 → 1`,
+          at,
+          'user-kabir',
+          editTarget.editNote,
+        )
+      }
+    }
+
+    const potm = computePlayerOfMatch(
+      matchBallEvents,
+      match.status === 'completed' ? resolveWinner(def) : undefined,
+      playerIdsByTeam,
+    )
     if (potm) match.playerOfMatchId = potm
 
     // Seed a few offline deliveries on the live chase so the dashboard can show
     // an "Offline" scoring state and an unsynced-balls attention item.
     if (def.id === 'match-m1') {
-      const chase = matchEventsForMatch.filter((event) =>
+      const chase = matchBallEvents.filter((event) =>
         event.inningsId.endsWith('-innings-2'),
       )
       for (const event of chase.slice(-3)) event.syncState = 'offline'
@@ -707,7 +1106,7 @@ export function createSeedData(): SeedData {
         matchId: def.id,
         type: event.type,
         message: event.message,
-        createdAt: def.startsAt,
+        createdAt: startsAt,
       })
     }
   }
@@ -759,13 +1158,6 @@ export function createSeedData(): SeedData {
     },
   ]
 
-  const teamName = (id: string): string =>
-    teams.find((team) => team.id === id)?.name ?? id
-  const userName = (id: string): string =>
-    users.find((user) => user.id === id)?.name ?? id
-  const playerName = (id: string): string =>
-    players.find((player) => player.id === id)?.name ?? id
-
   const engagement = buildEngagementData({
     matches,
     teamName,
@@ -780,11 +1172,13 @@ export function createSeedData(): SeedData {
     teams,
     players,
     teamPlayers,
+    venues,
     matches,
     matchPlayers,
     innings,
     ballEvents,
     matchEvents,
+    matchAudit,
     tournaments,
     tournamentPoints,
     notifications: engagement.notifications,
@@ -864,27 +1258,26 @@ function buildEngagementData(input: {
     createdAt: CREATED_AT,
   })
 
-  for (const def of MATCH_DEFS) {
-    const match = matches.find((m) => m.id === def.id)
-    if (!match) continue
-    const label = `${teamName(def.teamAId)} v ${teamName(def.teamBId)}`
+  for (const match of matches) {
+    const label = `${teamName(match.teamAId)} v ${teamName(match.teamBId)}`
+    const scorerId = match.scorerUserIds[0]
 
     addActivity({
       actorUserId: ADMIN_ID,
       action: 'match.created',
       entityType: 'match',
-      entityId: def.id,
-      entityLabel: label,
+      entityId: match.id,
+      entityLabel: match.isDraft ? `${label} (draft)` : label,
       createdAt: CREATED_AT,
     })
 
-    if (def.scorerUserId) {
-      const scorerName = userName(def.scorerUserId)
+    if (scorerId) {
+      const scorerName = userName(scorerId)
       addActivity({
         actorUserId: ADMIN_ID,
         action: 'scorer.assigned',
         entityType: 'scorer',
-        entityId: def.scorerUserId,
+        entityId: scorerId,
         entityLabel: `${scorerName} — ${label}`,
         createdAt: CREATED_AT,
       })
@@ -893,54 +1286,49 @@ function buildEngagementData(input: {
         title: 'Scorer assigned',
         body: `${scorerName} was assigned to ${label}.`,
         entityType: 'match',
-        entityId: def.id,
+        entityId: match.id,
         actorUserId: ADMIN_ID,
         createdAt: CREATED_AT,
       })
     }
 
-    if (def.status === 'live') {
+    if (match.status === 'live') {
       addActivity({
-        actorUserId: def.scorerUserId ?? ADMIN_ID,
+        actorUserId: scorerId ?? ADMIN_ID,
         action: 'match.started',
         entityType: 'match',
-        entityId: def.id,
+        entityId: match.id,
         entityLabel: label,
-        createdAt: def.startsAt,
+        createdAt: match.startsAt,
       })
       addNotification({
         type: 'match-started',
         title: 'Match started',
-        body: `${label} is now live at ${def.venue}.`,
+        body: `${label} is now live.`,
         entityType: 'match',
-        entityId: def.id,
-        actorUserId: def.scorerUserId ?? ADMIN_ID,
-        createdAt: def.startsAt,
+        entityId: match.id,
+        actorUserId: scorerId ?? ADMIN_ID,
+        createdAt: match.startsAt,
       })
     }
 
-    if (def.status === 'completed' && def.innings.length >= 2) {
-      const [first, second] = def.innings
-      const resultText = seededResultText(first, second, teamName)
-      const endedAt = new Date(
-        Date.parse(def.startsAt) + 3 * 60 * 60 * 1000,
-      ).toISOString()
+    if (match.status === 'completed' && match.resultText) {
       addActivity({
-        actorUserId: def.scorerUserId ?? ADMIN_ID,
+        actorUserId: scorerId ?? ADMIN_ID,
         action: 'match.updated',
         entityType: 'match',
-        entityId: def.id,
+        entityId: match.id,
         entityLabel: `${label} — result published`,
-        createdAt: endedAt,
+        createdAt: match.resultPublishedAt ?? match.startsAt,
       })
       addNotification({
         type: 'result-published',
         title: 'Result published',
-        body: `${label}: ${resultText}.`,
+        body: `${label}: ${match.resultText}.`,
         entityType: 'match',
-        entityId: def.id,
-        actorUserId: def.scorerUserId ?? ADMIN_ID,
-        createdAt: endedAt,
+        entityId: match.id,
+        actorUserId: scorerId ?? ADMIN_ID,
+        createdAt: match.resultPublishedAt ?? match.startsAt,
       })
     }
   }
@@ -997,21 +1385,4 @@ function buildEngagementData(input: {
   })
 
   return { notifications, squadClaims, activityLog }
-}
-
-function seededResultText(
-  first: { battingTeamId: string; runs: number; wickets: number },
-  second: { battingTeamId: string; runs: number; wickets: number },
-  teamName: (teamId: string) => string,
-): string {
-  if (second.runs > first.runs) {
-    const wicketsInHand = Math.max(0, 10 - second.wickets)
-    const unit = wicketsInHand === 1 ? 'wicket' : 'wickets'
-    return `${teamName(second.battingTeamId)} won by ${wicketsInHand} ${unit}`
-  }
-  if (first.runs > second.runs) {
-    const margin = first.runs - second.runs
-    return `${teamName(first.battingTeamId)} won by ${margin} ${margin === 1 ? 'run' : 'runs'}`
-  }
-  return 'match tied'
 }

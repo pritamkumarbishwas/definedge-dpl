@@ -3,10 +3,11 @@ import { createSeedData, type SeedData } from '@/data/seed'
 import { ServiceError } from '../types'
 import { devControls } from '../dev-controls'
 
-// v3 adds dashboard-support fields (injury return dates, ball sync state,
-// player of the match, tournament stage) plus a fixtures-less tournament; older
-// persisted payloads are ignored and reseeded.
-const DATA_KEY = 'crickethub.demo.data.v3'
+// v4 migrates matches to the full fixture schema (venue entity, wall-clock
+// scheduling, rules, officials, result block, drafts), adds the per-match
+// audit trail and seeds a super-over finish; older persisted payloads are
+// ignored and reseeded.
+const DATA_KEY = 'crickethub.demo.data.v4'
 
 let cache: SeedData | null = null
 
